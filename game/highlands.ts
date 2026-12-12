@@ -391,6 +391,24 @@ export function terrainStream(
   return update;
 }
 
+function mastGeometry(x: number, y: number, z: number) {
+  return kit((b, p, _oval, l) => {
+    p(0x35444e, 0, 6, 0, 0.32, 16, 0.14);
+    for (let i = 0; i < 5; i++)
+      p(0xd35223, 0, 2 + i * 2.7, 0, 0.33 - i * 0.03, 1.2, 0.32 - i * 0.03);
+    for (const s of [-1, 1]) {
+      // Each guy wire meets its own anchor on the uphill or downhill slope.
+      const offset = s * 4;
+      const ground = elevation(x + offset, z) - y;
+      l(0x3c474c, V(0, 10, 0), V(offset, ground, 0), 0.05);
+      p(0x35444e, offset, ground - 0.1, 0, 0.13, 0.48, 0.09);
+      b(0xe0dbcd, s * 0.8, 11, 0, 0.32, 2.7, 0.45);
+    }
+    b(0x38404a, 0, 11, 0, 2, 0.21, 0.2);
+    p(0xff5118, 0, 14.4, 0, 0.17, 0.7);
+  });
+}
+
 export function highlands(
   scene: T.Scene,
   fixed: AddShape | null,
@@ -399,20 +417,13 @@ export function highlands(
   far?: T.BufferGeometry,
   jobs?: Jobs,
 ) {
-  const mast = kit((b, p, _oval, l) => {
-    p(0x35444e, 0, 6, 0, 0.32, 16, 0.14);
-    for (let i = 0; i < 5; i++)
-      p(0xd35223, 0, 2 + i * 2.7, 0, 0.33 - i * 0.03, 1.2, 0.32 - i * 0.03);
-    for (const s of [-1, 1]) {
-      l(0x3c474c, V(0, 10, 0), V(s * 4, -1, 0), 0.05);
-      b(0xe0dbcd, s * 0.8, 11, 0, 0.32, 2.7, 0.45);
-    }
-    b(0x38404a, 0, 11, 0, 2, 0.21, 0.2);
-    p(0xff5118, 0, 14.4, 0, 0.17, 0.7);
-  });
   for (const [, x, z] of sites.slice(1, 6)) {
-    const m = mesh(mast, new T.MeshLambertMaterial({ vertexColors: true }));
-    m.position.set(x, elevation(x, z), z);
+    const y = elevation(x, z);
+    const m = mesh(
+      mastGeometry(x, y, z),
+      new T.MeshLambertMaterial({ vertexColors: true }),
+    );
+    m.position.set(x, y, z);
     scene.add(m);
     fixed?.("cylinder", [8, 0.32], [x, m.position.y + 6, z]);
   }

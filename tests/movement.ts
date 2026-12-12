@@ -38,6 +38,7 @@ import { localPopulation, population, treeCell } from "../game/habitats.ts";
 import { herdFactory, type AnimalKit } from "../game/herd.ts";
 import {
   elevation,
+  highlands,
   horizonRows,
   horizonStrip,
   joinHorizon,
@@ -216,6 +217,29 @@ test("mountain landings and traversable connection across the old boundary", () 
     JSON.stringify(pos),
   );
 });
+test("both mast wires reach the slopes at every mountain travel point", () => {
+  const scene = new Scene();
+  highlands(scene, null, { detail: 0 }, new MeshStandardMaterial());
+  for (const [site, x, z] of sites.slice(1, 6)) {
+    const mast = scene.children.find(
+      (m) => m.position.x === x && m.position.z === z,
+    );
+    assert.ok(mast instanceof Mesh, site);
+    const p = mast.geometry.attributes.position;
+    for (const side of [-4, 4]) {
+      const ground = elevation(x + side, z);
+      let wire = false,
+        buried = false;
+      for (let i = 0; i < p.count; i++) {
+        const dx = Math.abs(p.getX(i) - side);
+        const height = mast.position.y + p.getY(i) - ground;
+        if (dx < 0.03 && Math.abs(height) < 0.04) wire = true;
+        if (dx < 0.15 && height < -0.1) buried = true;
+      }
+      assert.ok(wire && buried, site + " anchor " + side);
+    }
+  }
+});
 test("all four valley borders match mountain height, UVs, colour and normal", () => {
   const inner = terrainMesh(),
     tiles = [
@@ -389,6 +413,62 @@ test("each hoof stays planted through stance and clears the ground during swing"
         );
         assert.ok(foot.highest > 0.08);
       }
+    }
+  }
+});
+
+test("fleeing animals keep their feet within reach through turns and skipped landings", () => {
+  const build = herdFactory(testKit(1));
+  for (const [name, info] of speciesEntries) {
+    if (!("feet" in info)) continue;
+    const actor = build(info.scale, 0, name);
+    const bones = actor.children[0].skeleton.bones;
+    // Sample the ankle pivots in model space so the limits scale with the animal.
+    const feet = [0, 1, 2, 3].map((i) => V(info.feet[i >> 1], 0.11, 0));
+    for (const hz of [60, 20, 10]) {
+      actor.userData.resetPose();
+      actor.position.set(0, 0, 0);
+      actor.rotation.y = 0;
+      const last = feet.map((p) => p.clone());
+      const planted = feet.map(() => 0);
+      let speed = info.speed;
+      for (let frame = 0; frame < hz * 4; frame++) {
+        const time = frame / hz;
+        const flee = time >= 0.3 && time < 2.9;
+        if (flee)
+          actor.rotation.y = Math.min(Math.PI, actor.rotation.y + 6 / hz);
+        const target = !flee
+          ? info.speed
+          : actor.rotation.y < Math.PI
+            ? 0
+            : Math.min(4.4, info.scale * 4.6);
+        speed += Math.max(-9 / hz, Math.min(14 / hz, target - speed));
+        actor.position.x += (Math.cos(actor.rotation.y) * speed) / hz;
+        actor.position.z -= (Math.sin(actor.rotation.y) * speed) / hz;
+        actor.userData.pose(time, 1 / hz, speed, flee);
+        for (const [i, rest] of feet.entries()) {
+          const point = rest.clone().applyMatrix4(bones[10 + i].matrix);
+          const context = name + " at " + hz + " Hz, frame " + frame;
+          assert.ok(Math.abs(point.x - rest.x) < 0.33, context);
+          assert.ok(Math.abs(point.z) < info.feet[2 + (i >> 1)], context);
+          if (hz === 60) {
+            assert.ok(point.distanceTo(last[i]) < 0.2, context);
+            // While sprinting straight, the stance foot cancels the body's travel.
+            if (
+              time > 1.5 &&
+              flee &&
+              Math.abs(point.x - last[i].x + speed / hz / info.scale) < 0.0001
+            )
+              planted[i]++;
+          }
+          last[i].copy(point);
+        }
+      }
+      if (hz === 60)
+        assert.ok(
+          planted.every((count) => count >= 10),
+          name,
+        );
     }
   }
 });

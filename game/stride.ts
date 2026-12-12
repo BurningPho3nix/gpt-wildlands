@@ -4,7 +4,7 @@ import * as T from "three";
 import { V } from "./models.ts";
 import { elevation } from "./highlands.ts";
 
-const smooth = T.MathUtils.smoothstep;
+const { smoothstep: smooth, clamp, lerp } = T.MathUtils;
 // The front and rear leg envelopes differ across species.
 export function skin(geometry: T.BufferGeometry, name: Walker) {
   if (geometry.attributes.skinIndex) return;
@@ -75,20 +75,21 @@ export function animateBody(
     rest: V(rest[i >> 1], 0, (i % 2 ? 1 : -1) * rest[2 + (i >> 1)]),
     plant: V(),
     start: V(),
-    end: V(),
+    cycle: 0,
     swing: false,
   }));
   const target = V(),
     delta = V(),
     inverse = new T.Matrix4(),
-    heading = V(),
     previous = V();
   let phase = 0,
+    run = 0,
+    drive = 0,
     previousYaw = 0,
     ready = false;
   actor.userData.resetPose = () => {
     ready = false;
-    phase = 0;
+    phase = run = drive = 0;
   };
   actor.userData.pose = (time, dt, speed, flee) => {
     const scale = actor.scale.x;
@@ -97,15 +98,27 @@ export function animateBody(
     const distance = ready ? actor.position.distanceTo(previous) : 0;
     previous.copy(actor.position);
     previousYaw = yaw;
-    const running = flee && speed > 2;
-    const stride = running ? 1.38 : 0.68;
-    const duty = running ? 0.32 : 0.61;
+    // Blend the walking sequence into diagonal pairs. A fox reaches a run
+    // below 2 m/s, while a moose is still accelerating at that speed.
+    const desired = smooth(
+      speed,
+      species[name].speed * 1.15,
+      Math.min(3, scale * 4.4),
+    );
+    run += clamp(desired - run, -4 * dt, 4 * dt);
+    const stride = lerp(0.68, 1.38, run);
+    const duty = 0.415 / stride;
     // Turning in place moves the feet through an arc even when the centre stops.
-    const travel = distance / scale + Math.abs(turn) * 0.86;
-    phase = (phase + Math.max(travel / stride, dt * 0.63)) % 1;
+    const travel = Math.hypot(distance / scale, turn * 0.35);
+    const advance = Math.max(travel / stride, dt * 0.63);
+    phase = (phase + advance) % 1;
     const active = travel > 0.0001;
+    // Shorten the step gradually when pivoting or coming to rest.
+    const straight = advance ? distance / (scale * advance * stride) : 0;
+    drive += clamp(straight - drive, -10 * dt, 10 * dt);
+    const forward = drive * stride;
     const nod = Math.sin(phase * 4 * Math.PI);
-    const bob = active ? (running ? 0.04 : 0.013) * nod : 0;
+    const bob = active ? lerp(0.013, 0.04, run) * nod : 0;
     if (fox) {
       bones[14].rotation.y = 0.16 * Math.sin(time * 3 + variant);
       bones[14].rotation.z = -0.06 - 0.08 * Math.sin(phase * Math.PI * 2);
@@ -123,52 +136,51 @@ export function animateBody(
     // once, after assigning the new leg rotations below.
     actor.updateWorldMatrix(false, false);
     inverse.copy(actor.matrixWorld).invert();
-    heading.set(Math.cos(yaw), 0, -Math.sin(yaw));
     for (let i = 0; i < 4; i++) {
       const foot = feet[i];
-      const cycle =
-        (phase + (running ? [0, 0.5, 0.5, 0] : [0, 0.5, 0.75, 0.25])[i]) % 1;
-      target.copy(foot.rest).applyMatrix4(actor.matrixWorld);
-      target.y = elevation(target.x, target.z);
-      if (!ready) {
-        foot.plant.copy(target);
-        foot.swing = false;
+      const offset = (i % 2) * 0.5 + (i < 2 ? 0.125 * run : 0.75 - 0.125 * run);
+      const cycle = (phase + offset) % 1;
+      // A slow frame can skip a whole contact interval. Detect the stride
+      // boundary even when both sampled poses are in the air.
+      const landed = cycle < foot.cycle || advance >= 1;
+      foot.cycle = cycle;
+      const t = Math.max(0, (cycle - duty) / (1 - duty));
+      if (!ready || (landed && (active || foot.swing))) {
+        foot.plant.copy(foot.rest);
+        if (ready) foot.plant.x += (duty * 0.5 - cycle) * forward;
+        foot.plant.applyMatrix4(actor.matrixWorld);
+        foot.plant.y = elevation(foot.plant.x, foot.plant.z);
       }
-      const lifting = cycle >= duty;
-      if (!lifting && foot.swing) {
-        foot.plant.copy(foot.end);
-        foot.swing = false;
-      }
-      if (lifting && !foot.swing && active) {
-        foot.swing = true;
-        foot.start.copy(foot.plant);
-      }
-      if (foot.swing) {
-        foot.end
-          .copy(target)
-          .addScaledVector(
-            heading,
-            scale * stride * duty * 0.48 * Math.min(1, speed / 0.53),
-          );
-        foot.end.y = elevation(foot.end.x, foot.end.z);
-        const t = Math.max(0, (cycle - duty) / (1 - duty));
-        foot.plant.lerpVectors(foot.start, foot.end, t * t * (3 - 2 * t));
-        foot.plant.y +=
-          scale * (running ? 0.15 : 0.116) * Math.sin(Math.PI * t);
-      }
-
+      if (!ready || landed || !t) foot.swing = false;
       delta.copy(foot.plant).applyMatrix4(inverse).sub(foot.rest);
-      if (flee)
-        delta.y +=
-          Math.max(
-            0,
-            actor.position.y - elevation(actor.position.x, actor.position.z),
-          ) / scale;
+      // Swing in body space so the body can't outrun a trailing hoof.
+      // Account for motion since toe-off when a frame spans the transition.
+      if (t && active && !foot.swing) {
+        foot.swing = true;
+        foot.start.copy(delta);
+        foot.start.x += (cycle - duty) * forward;
+        foot.start.x = clamp(foot.start.x, -0.26, 0.26);
+      }
+      const lift = foot.swing ? Math.sin(Math.PI * t) : 0;
+      if (foot.swing) {
+        const blend = smooth(t, 0, 1);
+        delta.copy(foot.start).multiplyScalar(1 - blend);
+        delta.x += blend * duty * 0.5 * forward;
+        // Match ground velocity at both ends of the swing.
+        delta.x += (blend - t) * (1 - duty) * forward;
+      }
+      // During a tight turn, keep each leg on its own side of the body.
+      delta.x = clamp(delta.x, -0.3, 0.3);
+      delta.z = clamp(delta.z, -0.07, 0.07);
+      if (foot.swing) {
+        target.set(foot.rest.x + delta.x, 0, foot.rest.z + delta.z);
+        target.applyMatrix4(actor.matrixWorld);
+        target.y = elevation(target.x, target.z);
+        delta.y = target.applyMatrix4(inverse).y;
+      }
+      delta.y = clamp(delta.y, -0.12, 0.12) + lerp(0.116, 0.15, run) * lift;
       // Keep the pastern over the planted hoof. Rotate the shin as one
       // rigid segment, then carry its top into the thigh/shoulder.
-      const lift = foot.swing
-        ? Math.sin((Math.PI * (cycle - duty)) / (1 - duty))
-        : 0;
       const flex = (i < 2 ? 0.24 : -0.4) * lift;
       const tilt = Math.atan2(delta.x, 0.64) + flex;
       const ankleX = foot.rest.x + delta.x;
