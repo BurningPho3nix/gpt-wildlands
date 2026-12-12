@@ -1,1 +1,28 @@
-{"name":"wildlands","private":true,"type":"module","scripts":{"dev":"vite","build":"vite build","preview":"vite preview"},"dependencies":{"@dimforge/rapier3d-compat":"^0.19.0","@fontsource/barlow":"^5.3.1","@fontsource/barlow-condensed":"^5.3.1","three":"^0.180.0","vite":"^8.4.2"},"devDependencies":{"playwright":"^1.65.2","prettier":"^3.10.2"}}
+{
+  "name": "wildlands",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "node tests/movement.mjs",
+    "test:browser": "npm run build && node tests/browser.mjs",
+    "test:saves": "npm run build && node tests/saves.mjs",
+    "benchmark": "npm run build && node tests/benchmark.mjs"
+  },
+  "dependencies": {
+    "@dimforge/rapier3d-compat": "^0.19.0",
+    "@fontsource/barlow": "^5.3.1",
+    "@fontsource/barlow-condensed": "^5.3.1",
+    "three": "^0.180.0",
+    "vite": "^8.4.2"
+  },
+  "devDependencies": {
+    "meshoptimizer": "^1.3.0",
+    "playwright": "^1.65.2",
+    "prettier": "^3.10.2",
+    "three-mesh-bvh": "^0.10.1",
+    "xatlas-wasm": "^0.2.0"
+  }
+}

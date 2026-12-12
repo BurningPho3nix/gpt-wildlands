@@ -1,48 +1,142 @@
-# Wildlands Field Station
+# Wildlands • Cedar Pass
 
-A C++20 first-person playground built with SDL3, Vulkan, and Bullet. Explore a 300 × 300 metre valley with timber lookouts, open log lodges, conifers, animated wildlife, and a standing mirror. Walk up the lookout stairs, slide under cover, or pick up the striped buoy beside the trail and throw it into the stack of cases.
+Explore 10 × 10 km of alpine terrain at your own pace. Scale Meadow crag, follow ridgelines between summits, watch six wildlife species, and move equipment around camp. The map shows your position and heading. The graphics preset stays in this browser.
 
-![The field station, lookout, wildlife, and movable cargo as seen in the game](assets/field-station.jpg)
+![Cedar Pass in the normal preset](assets/cedar-pass.jpg)
 
-## Build and run
+## Play locally
+
+Use Node.js 22.12+ and a desktop browser with WebGL 2 and hardware acceleration. From the project directory run
 
 ```sh
-cmake -S . -B build
-cmake --build build --parallel
-./build/vulkan-world-shooter
-ctest --test-dir build --output-on-failure
+npm ci
+npm run dev
 ```
 
-The build requires CMake 3.21+, a C++20 compiler, pkg-config, SDL3, Vulkan headers and loader, and shaderc. Running the game requires a Vulkan graphics device or software Vulkan driver. CMake uses an installed Bullet development package when available and otherwise downloads a checksum-pinned Bullet 3.24 source archive on first configure. For an offline build, install Bullet or point CMake at an unpacked copy with `-DFETCHCONTENT_SOURCE_DIR_BULLET=/path/to/bullet`.
+Open the printed local URL. Click **Explore** or **Continue** to capture the mouse. Escape pauses the simulation and releases the pointer. The game loads its assets locally.
 
-## Controls
-
-| Action | Keyboard and mouse | SDL gamepad |
+| Action | Keyboard and mouse | Standard gamepad during play |
 | --- | --- | --- |
-| Look | Click to capture, then move the mouse | Right stick |
-| Move | W A S D | Left stick |
-| Sprint | Hold Shift while moving | Hold left stick button while moving |
-| Crouch | Hold Ctrl or C | Hold B / East |
-| Slide | Crouch at sprint speed | Crouch at sprint speed |
-| Jump | Space, release early for a shorter jump | A / South |
-| Aim | Hold right mouse button | Hold left trigger |
-| Fire a pulse | Left click | Right trigger |
-| Pick up or drop cargo | E while looking at cargo within reach | X / West |
-| Throw held cargo | Left click | Right trigger |
-| Reset the field | R | Back / View |
-| Show controls | F1 | Start / Menu |
-| Release the mouse | Esc | |
+| Move and look | WASD and mouse | Left and right sticks |
+| Sprint | Shift | Press left stick |
+| Crouch or slide at speed | C or left Ctrl | B |
+| Jump | Space | A |
+| Switch first-person and third-person views | V | Y |
+| Zoom | Right mouse | Left trigger |
+| Grip a rock face or ladder | Hold F | Hold right trigger |
+| Climb, descend or traverse | W, S, A, D | Left stick |
+| Push off the wall | Space | A |
+| Grab or drop within four metres | E | X |
+| Reset | R | Back |
+| Pause | Escape | Start |
+| Toggle topographic map | M | Left bumper |
+| Zoom map | Scroll or + / − | Keyboard |
+| Fast travel | 1–9 | Keyboard |
+| Outer ranges | Shift + 1–4 | Keyboard |
 
-Movement runs at 120 physics ticks per second. The capsule accelerates and brakes on the ground, retains momentum in the air, and checks overhead clearance before standing. Short jump buffering and a brief grace period at ledges make takeoffs more forgiving. Cases tumble, buoys bounce and roll, and the grab constraint keeps held objects in contact with the world. Pulses test each segment of their flight and transfer an impulse at the point of impact.
+The travel keys select base camp, north summit, glacier pass, wind ridge, south saddle, east spur, Meadow crag, Cedar grove and Fox hollow in that order.
 
-## Models
+The original valley is at the center of the 100 km² world. Use these shortcuts to start a hike farther out.
 
-The Blender-authored kit is embedded at build time. The executable can run from any working directory. To regenerate the Wavefront mesh and material files after editing the modeling script, run this from the project root and rebuild.
+| Keys | Destination | Terrain |
+| --- | --- | --- |
+| Shift + 1 | Juniper hill | Wooded slopes in the northwest |
+| Shift + 2 | Granite crown | Snowfields in the northeast |
+| Shift + 3 | Fir shoulder | Forested foothills in the southeast |
+| Shift + 4 | West divide | Snowy ridges in the southwest |
+
+## Continue an outing
+
+The game keeps one autosave in localStorage for this browser profile and site. It saves every five seconds during play, when you pause, when the tab is hidden and when you leave the page. Press **Esc** to check the save status before quitting. Reopen the same URL and choose **Continue** to return to the location shown on the title screen.
+
+Choose **New exploration** to start at Base camp with a fresh map, default camera, cargo and wildlife. The game asks before replacing your existing save. **Keep current save** returns you to the menu. Graphics settings stay the same. Export your current save first if you want to keep both outings.
+
+The save includes your position, heading, camera tilt and view mode, crouch or climbing state, cargo placement, carried item and nearby wildlife positions. Movement starts at rest. If you saved on a wall, hold **F** to resume climbing or press **Space** to push off. The map and graphics preset are stored separately. Press **R** during play to return to camp and reset cargo and wildlife while keeping discoveries. The next autosave records that reset.
+
+Clearing site data removes these saves. Other browsers, devices and ports have separate storage. If browser storage is blocked or full, the pause menu warns you and play continues.
+
+## Move a save between computers
+
+1. On the title or pause screen, choose **Import/export saves** at the bottom left, then **Export save**. Copy the downloaded `wildlands-….json` file to the other computer.
+2. On that computer, choose **Import/export saves** and **Import save**. Select the file and check the location in the preview.
+3. If a local save exists, compare the two locations and choose **Replace save** or **Keep current save**. On a new computer with no save, choose **Confirm import**. Select **Continue** to play.
+
+Graphics settings stay on each computer. The game reads and writes the file locally.
+
+## Field map
+
+Press **M** for the whole region. The blank grid fills in as you explore, with colour, terrain shading and elevation contours within 14 metres of your path. Scroll or press **+** and **−** to zoom up to 64× around your position. The overview groups the central valley labels into small dots until you zoom in. Fast travel uncovers only the destination. Your discoveries are saved in this browser, including across resets and graphics changes. The game places discoveries from the old valley map at their original coordinates. It only writes changed sections of the new map.
+
+## Climbing
+
+Press **7** and walk straight ahead to reach the first face. When the grip prompt appears, hold **F** and move up with **W**. Keep going at the lip to pull yourself over. If the ledge lacks standing room, traverse to a clear section. Rest by holding your grip without moving. Release **F** to let go, or press **Space** to jump back. Put down any cargo before climbing.
+
+At base camp, follow the ladder to the left of the lookout stairs. There are also rock formations north of North summit, Glacier pass and Wind ridge. You can grip steep mountain slopes between the marked locations.
+
+## Graphics
+
+Open **Graphics** from the start or pause menu. Choose a preset, wait for the preview to change, then select **Back** and **Resume**. Switching keeps your position, camera, cargo, wildlife and exploration progress. If a preset fails to load, the previous one stays active. All three aim for 60 FPS. The HUD shows the actual animation rate.
+
+| Preset | Target hardware | Maximum rendered pixels at 16:9 | Rendering |
+| --- | --- | --- | --- |
+| potato | Raspberry Pi 5 | 1280 × 720 | Fixed pixel budget, simplified lighting, nearby foliage, terrain LOD |
+| normal | AMD laptop | 1600 × 900 | Adaptive scale, 1024 shadow map, normal maps, layered fir branches |
+| get wrecked | Gaming PC | 2560 × 1440 | Adaptive scale, 3072 shadow map, denser vegetation, higher resolution reflections |
+
+The two adaptive modes can reduce each dimension to 80% of its starting size. Menus and text render at browser resolution. Actual performance depends on the GPU, driver, browser and scene.
+
+## Development
+
+Three.js renders the scene. Rapier simulates movement, contacts and cargo at 60 ticks per second. The meshes in `game/models.js`, `game/crags.js`, and `game/forest.js` are generated in JavaScript. The previous Blender export script is historical and is not part of this build.
 
 ```sh
-blender --background -noaudio --python-exit-code 1 --python tools/model_field_station.py
+npm test
+npm run build
+npm run preview
+npx playwright install chromium
+npm run test:browser
+npm run test:saves
 ```
 
-The runtime reads triangulated OBJ positions, object names, and per-face materials from the kit. Named limb groups animate around their joints. The terrain and static structures use the same triangles for rendering and collision. Cargo uses box and sphere shapes, and wildlife uses compound collision shapes.
+The save test closes and relaunches Chromium using a temporary profile. It also checks resets, corrupt data, disabled storage and moving a downloaded save between two browser profiles.
 
-Derived from [the original Qt prototype](https://github.com/BurningPho3nix/gpt-5.5-c--qt-game-3d).
+The optional CMake wrapper also runs the npm build after dependency installation. Serve the contents of `dist/` over HTTP. Browser tests capture screenshots there. Use `V3D=1 npm run test:browser` on a Linux Pi desktop to exercise all presets with ANGLE GLES.
+
+For a short 720p GPU throughput sample on Linux with X11 or Xwayland, run `npm run benchmark`. Set `ROUTES=1` for additional third-person, climbing, summit and mirror measurements. Add `OUTER=1` to include Juniper hill, Granite crown and Fir shoulder. The harness uses Playwright Chromium with frame limiting and vsync disabled. It counts completed WebGL fences, reports the actual render size each second and captures each scene after sampling. These throughput measurements can differ from displayed frame rates. Run the same routes on the target hardware after building with `ROUTES=1 node tests/benchmark.mjs normal` or `ROUTES=1 node tests/benchmark.mjs "get wrecked"`. These use 1600 × 900 and 2560 × 1440 viewports respectively.
+
+When testing on a Pi, the rough 5× laptop and 20× desktop assumptions translate to 12 and 3 measured FPS respectively for a projected 60 FPS. Compare the reported render sizes too, as adaptive modes can shrink on slower hardware. These projections do not measure performance on other GPUs.
+
+On potato, skeletal animation uses vertex uniforms. The camp mirror refreshes at up to 20 Hz on potato and 30 Hz on the other profiles independently of the main view. The mirror, terrain, tree and character render paths all retain the same gameplay collision geometry as the other profiles.
+
+## World streaming
+
+The renderer keeps a 50 m grid for distant ridges and draws a window around the player. Close terrain uses 250 m tiles with 10 m samples. The four nearest tiles supply mountain collision at all quality levels. Outer edges meet the distant mesh along interpolated borders. Trees and wildlife use seeded 100 m cells, and ground cover follows the hiker in 10 m cells. An animal's position is retained when it leaves the active area.
+
+## Wildlife and scenery
+
+Use right mouse to zoom. Try these locations after starting a new outing. Animals wander away from their starting spots, so approach slowly.
+
+| Where to look | Wildlife |
+| --- | --- |
+| Base camp and rocky slopes | Bighorn sheep and mountain goats |
+| Snowfields, especially North summit (2) | Arctic hares with white winter coats |
+| Meadow crag (7) and valley clearings | White-tailed deer |
+| Cedar grove (8) and the western lowlands | Bull moose |
+| Fox hollow (9) and the woods | Red foxes |
+
+The game scatters residents across the region using elevation and tree cover. Nearby animals follow their own paths, stop to rest, steer around obstacles and flee if approached. When you leave a region, distant animals stop simulating and retain their positions until you return. Reset starts the wildlife over. The field map never gives away undiscovered habitats.
+
+The walking rigs plant each foot in world space and adapt to the slope. Hares use a separate bounding gait with animated ears, paws and haunches. Animals beyond 32 metres use lighter meshes and less frequent poses. Run `node tests/portraits.mjs` after building to capture all six species at each detail level. Set `WALK=1` to capture a side view at 30 frames per second, then run `ffmpeg -framerate 30 -i dist/walk%d.jpg -pix_fmt yuv420p dist/walk.mp4` to review the animals in motion.
+
+The procedural conifers use a shared needle texture for layered branches and distant silhouettes.
+
+## Asset credits
+
+The local meshes and textures in `assets/kit` are derived from Mint's CC0 [Arctic hare](https://mint.gg/free-3d-models/arctic-hare), [red fox](https://mint.gg/free-3d-models/red-fox), [white-tailed deer buck](https://mint.gg/free-3d-models/white-tailed-deer-buck), [bull moose](https://mint.gg/free-3d-models/bull-moose), [mountain goat](https://mint.gg/free-3d-models/mountain-goat), [bighorn sheep](https://mint.gg/free-3d-models/bighorn-sheep), [supply crate](https://mint.gg/free-3d-models/sci-fi-supply-crate), [mossy boulder](https://mint.gg/free-3d-models/mossy-boulder), [dome tent](https://mint.gg/free-3d-models/dome-camping-tent), [hiking backpack](https://mint.gg/free-3d-models/hiking-backpack) and [camping lantern](https://mint.gg/free-3d-models/metal-camping-lantern). To regenerate, put the original GLBs in one directory named by their URL slugs, renaming mountain-goat.glb to goat.glb and bighorn-sheep.glb to sheep.glb. Run `node tools/pack-assets.mjs /path/to/glbs` with ImageMagick installed. The converter uses meshoptimizer. On potato, it regenerates texture coordinates for the crate, backpack, lantern and tent with xatlas and transfers colours from the original surfaces using three-mesh-bvh. Both tools run offline and stay out of the game bundle.
+
+
+The player uses the [Grab3D rigged Hiker](https://grab3d.com/models/characters/hiker/) under CC0. To rebuild the three levels of detail, run `node tools/pack-hiker.mjs /path/to/hiker-rigged.glb`. The two included animation clips drive walking and running. The game positions limbs procedurally for climbing and crouching.
+
+The photographic panorama and materials are local versions of [Alps Field](https://polyhaven.com/a/alps_field), [Rock Face](https://polyhaven.com/a/rock_face), [Leafy Grass](https://polyhaven.com/a/leafy_grass), [Grass Path 2](https://polyhaven.com/a/grass_path_2) and [Brown Planks 03](https://polyhaven.com/a/brown_planks_03) from [Poly Haven](https://polyhaven.com/license) under CC0. The panorama is resized for two texture budgets. Barlow and Barlow Condensed are bundled through Fontsource under the SIL Open Font License.
+
+Originally derived from [the Qt prototype](https://github.com/BurningPho3nix/gpt-5.5-c--qt-game-3d).

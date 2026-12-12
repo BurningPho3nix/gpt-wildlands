@@ -1,0 +1,181 @@
+import R from "@dimforge/rapier3d-compat";
+import { V } from "./models.js";
+
+// Opt in solid rock, terrain and the lookout ladder. A cabin, tree, crate or
+// animal can obstruct a climb, but cannot provide a handhold.
+const surfaces = new WeakSet();
+export function climbable(collider) {
+  surfaces.add(collider);
+  return collider;
+}
+
+export function climbing(world, capsule, motor, sound) {
+  const up = V(0, 1, 0),
+    down = V(0, -1, 0);
+  let reach, inward, ledge, available, cooldown, distance, remaining;
+  let waiting;
+  function reset() {
+    waiting = false;
+    inward = ledge = null;
+    available = false;
+    cooldown = distance = remaining = 0;
+    motor.enableAutostep(0.32, 0.23, false);
+    motor.enableSnapToGround(0.24);
+  }
+  reset();
+  function cast(from, dir, range) {
+    return world.castRayAndGetNormal(
+      new R.Ray(from, dir),
+      range,
+      true,
+      undefined,
+      undefined,
+      capsule,
+    );
+  }
+  function face(pos, dir) {
+    // The lower probe keeps contact while the upper body rises past a lip.
+    for (const dy of [-0.49, 0.18]) {
+      const hit = cast(pos.clone().addScaledVector(up, dy), dir, 1.04);
+      if (
+        hit &&
+        surfaces.has(hit.collider) &&
+        hit.normal.y < 0.8 &&
+        hit.normal.y > -0.16 &&
+        dir.dot(hit.normal) < -0.49
+      )
+        return hit;
+    }
+  }
+  function landing(pos, hit) {
+    const target = pos.clone().addScaledVector(inward, hit.timeOfImpact + 0.49);
+    target.y += 0.75;
+    const floor = cast(target, down, 1.38);
+    if (
+      !floor ||
+      floor.normal.y < 0.8 ||
+      (floor.collider.parent() && !floor.collider.parent().isFixed())
+    )
+      return;
+    target.y += 0.94 - floor.timeOfImpact;
+    if (
+      target.y <= pos.y ||
+      world.intersectionWithShape(
+        target,
+        capsule.rotation(),
+        capsule.shape,
+        undefined,
+        undefined,
+        capsule,
+      )
+    )
+      return;
+    return target;
+  }
+  function move(pos, delta) {
+    motor.computeColliderMovement(capsule, delta);
+    const step = motor.computedMovement();
+    const length = Math.hypot(step.x, step.y, step.z);
+    const old = distance;
+    distance += length;
+    if (Math.floor(old / 0.43) !== Math.floor(distance / 0.43))
+      sound(74, 0.085, 0.025, 45);
+    return pos.add(step);
+  }
+  function update(pos, yaw, vertical, side, grip, jump, dt, velocity) {
+    // On a restored wall the player has not had a chance to press F yet.
+    if (waiting && !grip && !jump) return pos;
+    waiting = false;
+    cooldown -= dt;
+    const direction = inward || V(-Math.sin(yaw), 0, -Math.cos(yaw));
+    const hit = face(pos, direction);
+    available = !!hit && cooldown <= 0;
+    if (inward && jump) {
+      velocity.copy(inward).multiplyScalar(-4.2);
+      velocity.y = 5.1;
+      reset();
+      cooldown = 0.4;
+      return;
+    }
+    if (!ledge && (!grip || !available)) {
+      if (inward) reset();
+      return;
+    }
+    if (!inward) {
+      inward = direction;
+      motor.disableSnapToGround();
+      motor.disableAutostep();
+    }
+    velocity.setScalar(0);
+    if (!ledge) {
+      reach = hit.timeOfImpact;
+      const normal = V().copy(hit.normal);
+      const horizontal = normal.clone().setY(0).normalize();
+      inward.copy(horizontal).negate();
+      if (vertical > 0) {
+        ledge = landing(pos, hit);
+        remaining = 1.35;
+      }
+      if (!ledge) {
+        // Follow the plane of inclined faces, keeping a comfortable arm's
+        // length between chest and rock. The motor resolves corners and roofs.
+        const tangent = V().crossVectors(up, horizontal);
+        const climb = V().crossVectors(normal, tangent);
+        const correction = Math.max(
+          -2,
+          Math.min(2, (hit.timeOfImpact - 0.48) * 11),
+        );
+        const delta = climb
+          .multiplyScalar(vertical * 1.65)
+          .addScaledVector(tangent, side * 1.3)
+          .addScaledVector(inward, correction);
+        return move(pos, delta.multiplyScalar(dt));
+      }
+    }
+    // Clear the rim vertically before moving the capsule over the ledge.
+    const delta = ledge.clone().sub(pos);
+    if (delta.y > 0.012) delta.set(0, delta.y, 0);
+    const next = move(pos, delta.clampLength(0, dt * 2.35));
+    remaining -= dt;
+    if (next.distanceTo(ledge) < 0.02 || remaining <= 0) reset();
+    return next;
+  }
+  return {
+    update,
+    reset,
+    snapshot() {
+      return inward ? { inward, distance, reach, ledge, remaining } : null;
+    },
+    restore(state) {
+      inward = V().copy(state.inward);
+      ledge = state.ledge ? V().copy(state.ledge) : null;
+      distance = state.distance;
+      reach = state.reach;
+      remaining = ledge ? state.remaining : 0;
+      waiting = !ledge;
+      motor.disableSnapToGround();
+      motor.disableAutostep();
+    },
+    get waiting() {
+      return waiting;
+    },
+    get active() {
+      return !!inward;
+    },
+    get available() {
+      return available;
+    },
+    get mantling() {
+      return !!ledge;
+    },
+    get reach() {
+      return reach;
+    },
+    get distance() {
+      return distance;
+    },
+    get inward() {
+      return inward;
+    },
+  };
+}

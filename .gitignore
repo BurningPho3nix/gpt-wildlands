@@ -69,11 +69,5 @@ vcpkg_installed/
 Testing/
 .cache/
 
-
-
-
-
-dist/
-
 node_modules/
 dist/
