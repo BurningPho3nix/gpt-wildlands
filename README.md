@@ -2,7 +2,7 @@
 
 Explore 10 × 10 km of alpine terrain at your own pace. Scale Meadow crag, follow ridgelines between summits, watch six wildlife species, and move equipment around camp. The map shows your position and heading. The graphics preset stays in this browser.
 
-![Cedar Pass in the normal preset](assets/cedar-pass.jpg)
+![Wildlands title screen overlooking Cedar Pass base camp on the “get wrecked” graphics preset](assets/cedar-pass.jpg)
 
 ## Play locally
 
