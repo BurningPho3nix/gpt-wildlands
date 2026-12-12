@@ -417,3 +417,35 @@ small {
     bottom: calc(26px + max(8px, env(safe-area-inset-bottom)));
   }
 }
+
+#app {
+  position: absolute;
+  top: max(12px, env(safe-area-inset-top));
+  right: max(12px, env(safe-area-inset-right));
+  display: grid;
+  justify-items: end;
+  gap: 5px;
+  font-size: 14px;
+}
+#install {
+  min-width: 0;
+  font-size: inherit;
+  background: #102421eb;
+  color: #ffcb7a;
+}
+#install:is(:hover, :focus-visible) {
+  background: #ffbf62;
+  color: #152420;
+}
+#offline:not(:empty) {
+  padding: 3px 7px;
+  color: #fff8e6;
+  background: #061613a8;
+  border-radius: 4px;
+  font-size: 12px;
+}
+@media (display-mode: standalone) {
+  #install {
+    display: none;
+  }
+}

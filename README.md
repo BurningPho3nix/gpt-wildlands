@@ -45,6 +45,14 @@ The original valley is at the center of the 100 km² world. Use these shortcuts 
 | Shift + 3 | Fir shoulder | Forested foothills in the southeast |
 | Shift + 4 | West divide | Snowy ridges in the southwest |
 
+## Install and play offline
+
+Open Wildlands online and choose **Install Wildlands** in the top right when your browser offers it. You can also use your browser’s install or **Add to Home Screen** command. The installed game opens in its own window and uses the same keyboard and mouse controls.
+
+Wait for **Ready offline** before disconnecting. The first visit caches about 50 MB for the whole game, including all three graphics presets. Offline play works in a regular tab too. When **Update ready** appears, close all Wildlands tabs and windows and reopen the game. Updates keep your local save.
+
+To try this locally, run `npm run build` and `npm run preview`, then open the localhost URL. The service worker runs in production builds served at the site root over HTTPS or localhost. The development server leaves it disabled.
+
 ## Continue an outing
 
 The game keeps one autosave in localStorage for this browser profile and site. It saves every five seconds during play, when you pause, when the tab is hidden and when you leave the page. Press **Esc** to check the save status before quitting. Reopen the same URL and choose **Continue** to return to the location shown on the title screen.
@@ -103,6 +111,7 @@ npm run build
 npm run preview
 npx playwright install chromium
 npm run test:browser
+npm run test:pwa
 npm run test:saves
 ```
 

@@ -6,7 +6,11 @@ import { preview } from "vite";
 const server = await preview({ preview: { host: "127.0.0.1", port: 4175 } });
 const browser = await chromium.launch(browserOptions);
 try {
-  const p = await browser.newPage({ viewport: { width: 1024, height: 640 } });
+  // The corrupt-model test needs to intercept network requests before caching.
+  const p = await browser.newPage({
+    viewport: { width: 1024, height: 640 },
+    serviceWorkers: "block",
+  });
   const errors: string[] = [];
   p.on("console", (m) => {
     if (m.type() === "error") {

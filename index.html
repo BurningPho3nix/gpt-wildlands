@@ -3,7 +3,10 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <link rel="icon" href="data:," />
+    <meta name="theme-color" content="#102421" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/icon-180.png" />
     <title>Wildlands • Cedar Pass</title>
     <link rel="stylesheet" href="/game/style.css" />
   </head>
@@ -49,6 +52,10 @@
           </svg>
           Import/export saves
         </button>
+        <div id="app">
+          <button id="install" hidden>Install Wildlands</button>
+          <span id="offline" role="status"></span>
+        </div>
       </nav>
       <section id="options" hidden>
         <p>Graphics &nbsp; · &nbsp; 60 FPS target</p>

@@ -8,10 +8,11 @@
     "preview": "vite preview",
     "test": "node tests/movement.ts",
     "test:browser": "npm run build && node tests/browser.ts",
+    "test:pwa": "npm run build && node tests/pwa.ts",
     "test:saves": "npm run build && node tests/saves.ts",
     "benchmark": "npm run build && node tests/benchmark.ts",
-    "lint": "oxlint --deny-warnings --import-plugin -D typescript/no-explicit-any game tests tools vite.config.ts",
-    "typecheck": "tsc --noEmit"
+    "lint": "oxlint --deny-warnings --import-plugin -D typescript/no-explicit-any game tests tools worker vite.config.ts",
+    "typecheck": "tsc --noEmit && tsc -p worker"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.21.0",

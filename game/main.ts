@@ -33,6 +33,7 @@ import * as T from "three";
 import { V } from "./models.ts";
 import { valley } from "./valley.ts";
 import { surfaces } from "./surfaces.ts";
+import { prepareOffline } from "./pwa.ts";
 
 type View = Awaited<ReturnType<typeof buildView>>;
 
@@ -612,3 +613,4 @@ if (!storage)
 $<HTMLButtonElement>("play").disabled = false;
 $<HTMLButtonElement>("graphics").disabled = false;
 $<HTMLButtonElement>("transfer").disabled = false;
+if (import.meta.env.PROD) void prepareOffline();
