@@ -4,12 +4,14 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "npm run typecheck && vite build",
     "preview": "vite preview",
-    "test": "node tests/movement.mjs",
-    "test:browser": "npm run build && node tests/browser.mjs",
-    "test:saves": "npm run build && node tests/saves.mjs",
-    "benchmark": "npm run build && node tests/benchmark.mjs"
+    "test": "node tests/movement.ts",
+    "test:browser": "npm run build && node tests/browser.ts",
+    "test:saves": "npm run build && node tests/saves.ts",
+    "benchmark": "npm run build && node tests/benchmark.ts",
+    "lint": "oxlint --deny-warnings --import-plugin -D typescript/no-explicit-any game tests tools",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.21.0",
@@ -19,10 +21,14 @@
     "vite": "^8.4.2"
   },
   "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/three": "^0.187.0",
     "meshoptimizer": "^1.3.0",
+    "oxlint": "^1.97.0",
     "playwright": "^1.66.0",
     "prettier": "^3.10.2",
     "three-mesh-bvh": "^0.10.1",
+    "typescript": "^7.0.2",
     "xatlas-wasm": "^0.2.0"
   }
 }

@@ -6,7 +6,7 @@ Explore 10 × 10 km of alpine terrain at your own pace. Scale Meadow crag, follo
 
 ## Play locally
 
-Use Node.js 22.12+ and a desktop browser with WebGL 2 and hardware acceleration. From the project directory run
+Use Node.js 22.18+ (22.x) or 24+ and a desktop browser with WebGL 2 and hardware acceleration. From the project directory run
 
 ```sh
 npm ci
@@ -91,9 +91,11 @@ Three.js renders the scene on the main thread, which also handles input, sound a
 
 The remaining logical CPUs reported by the browser supply a pool of workers for landscape generation. They build the horizon in parallel strips, prepare cliff geometry, paint fir needles, generate grass and stones and preload mountain tiles just beyond the visible area. They transfer typed arrays to the renderer. Extra workers retire after a burst. On a four-core Pi this allows one simulation worker and two scenery workers alongside the main thread. The browser and OS schedule the threads. A single-core device or a browser that blocks worker startup runs the same jobs locally.
 
-The meshes in `game/models.js`, `game/crags.js`, and `game/forest.js` are generated in JavaScript.
+The game, workers, tests and asset tools use TypeScript 7 with strict checking. Run `npm run lint` for Oxlint checks and `npm run typecheck` for the TypeScript compiler. `npm run build` checks the whole project before Vite bundles the game. Node runs the tests and offline tools directly, so use explicit `.ts` extensions for local modules and `import type` for type-only dependencies.
 
 ```sh
+npm run lint
+npm run typecheck
 npm test
 npm run build
 npm run preview
@@ -104,7 +106,7 @@ npm run test:saves
 
 The save test closes and relaunches Chromium using a temporary profile. It also checks resets, corrupt data, disabled storage and moving a downloaded save between two browser profiles.
 
-Serve the contents of `dist/` over HTTP. Browser tests capture screenshots there. Use `V3D=1 npm run test:browser` on a Linux Pi desktop to exercise all presets with ANGLE GLES.
+Serve the contents of `dist/` over HTTP. Browser tests capture screenshots there. Use `V3D=1 npm run test:browser` on a Linux Pi desktop to exercise all presets with ANGLE GLES. Set `CHROMIUM_PATH` to use a specific Chromium executable for tests, screenshots and benchmarks.
 
 ### Performance checks
 
@@ -114,10 +116,10 @@ After building, use these options with any preset.
 
 | Command | Measurement |
 | --- | --- |
-| `SINGLE_THREAD=1 node tests/benchmark.mjs potato` | Runs the game without workers by reporting one logical CPU. Browser and GPU scheduling stay unchanged. |
-| `GPU_STATS=1 node tests/benchmark.mjs normal` | Counts draw calls and triangles per submitted frame. Also reports GPU milliseconds if WebGL timer queries are available. Profiling adds overhead, so compare runs using the same options. |
-| `ROUTES=1 node tests/benchmark.mjs normal` | Adds third-person, climbing, summit and mirror routes at a 1920 × 1080 viewport. |
-| `ROUTES=1 OUTER=1 node tests/benchmark.mjs "get wrecked"` | Includes Juniper hill, Granite crown and Fir shoulder at a 2560 × 1440 viewport. |
+| `SINGLE_THREAD=1 node tests/benchmark.ts potato` | Runs the game without workers by reporting one logical CPU. Browser and GPU scheduling stay unchanged. |
+| `GPU_STATS=1 node tests/benchmark.ts normal` | Counts draw calls and triangles per submitted frame. Also reports GPU milliseconds if WebGL timer queries are available. Profiling adds overhead, so compare runs using the same options. |
+| `ROUTES=1 node tests/benchmark.ts normal` | Adds third-person, climbing, summit and mirror routes at a 1920 × 1080 viewport. |
+| `ROUTES=1 OUTER=1 node tests/benchmark.ts "get wrecked"` | Includes Juniper hill, Granite crown and Fir shoulder at a 2560 × 1440 viewport. |
 
 When testing on a Pi, the rough 5× laptop and 20× desktop assumptions translate to 12 and 3 measured FPS respectively for a projected 60 FPS. Compare the reported render sizes too, as adaptive modes can shrink on slower hardware. These projections do not measure performance on other GPUs.
 
@@ -145,16 +147,16 @@ Use right mouse to zoom. Try these locations after starting a new outing. Animal
 
 The game scatters residents across the region using elevation and tree cover. Nearby animals follow their own paths, stop to rest, steer around obstacles and flee if approached. When you leave a region, distant animals stop simulating and retain their positions until you return. Reset starts the wildlife over. The field map never gives away undiscovered habitats.
 
-The walking rigs plant each foot in world space and adapt to the slope. Hares use a separate bounding gait with animated ears, paws and haunches. Animals beyond 32 metres use lighter meshes and less frequent poses. Run `node tests/portraits.mjs` after building to capture all six species at each detail level. Set `WALK=1` to capture a side view at 30 frames per second, then run `ffmpeg -framerate 30 -i dist/walk%d.jpg -pix_fmt yuv420p dist/walk.mp4` to review the animals in motion.
+The walking rigs plant each foot in world space and adapt to the slope. Hares use a separate bounding gait with animated ears, paws and haunches. Animals beyond 32 metres use lighter meshes and less frequent poses. Run `node tests/portraits.ts` after building to capture all six species at each detail level. Set `WALK=1` to capture a side view at 30 frames per second, then run `ffmpeg -framerate 30 -i dist/walk%d.jpg -pix_fmt yuv420p dist/walk.mp4` to review the animals in motion.
 
 The procedural conifers use a shared needle texture for layered branches and distant silhouettes. On **get wrecked**, the trees have flared trunks, furrowed bark and drooping sprays with varied needle colours. Grass grows in seeded patches along the trail and across the foothills, thinning above the tree line. Nearby blades curve in the breeze. The boulders use fractured shapes, granite normal maps, patches of moss and loose chips. Climbing surfaces and collisions stay the same across presets.
 
 ## Asset credits
 
-The local meshes and textures in `assets/kit` are derived from Mint's CC0 [Arctic hare](https://mint.gg/free-3d-models/arctic-hare), [red fox](https://mint.gg/free-3d-models/red-fox), [white-tailed deer buck](https://mint.gg/free-3d-models/white-tailed-deer-buck), [bull moose](https://mint.gg/free-3d-models/bull-moose), [mountain goat](https://mint.gg/free-3d-models/mountain-goat), [bighorn sheep](https://mint.gg/free-3d-models/bighorn-sheep), [supply crate](https://mint.gg/free-3d-models/sci-fi-supply-crate), [mossy boulder](https://mint.gg/free-3d-models/mossy-boulder), [dome tent](https://mint.gg/free-3d-models/dome-camping-tent), [hiking backpack](https://mint.gg/free-3d-models/hiking-backpack) and [camping lantern](https://mint.gg/free-3d-models/metal-camping-lantern). To regenerate, put the original GLBs in one directory named by their URL slugs, renaming mountain-goat.glb to goat.glb and bighorn-sheep.glb to sheep.glb. Run `node tools/pack-assets.mjs /path/to/glbs` with ImageMagick installed. The converter uses meshoptimizer. On potato, it regenerates texture coordinates for the crate, backpack, lantern and tent with xatlas and transfers colours from the original surfaces using three-mesh-bvh. Both tools run offline and stay out of the game bundle.
+The local meshes and textures in `assets/kit` are derived from Mint's CC0 [Arctic hare](https://mint.gg/free-3d-models/arctic-hare), [red fox](https://mint.gg/free-3d-models/red-fox), [white-tailed deer buck](https://mint.gg/free-3d-models/white-tailed-deer-buck), [bull moose](https://mint.gg/free-3d-models/bull-moose), [mountain goat](https://mint.gg/free-3d-models/mountain-goat), [bighorn sheep](https://mint.gg/free-3d-models/bighorn-sheep), [supply crate](https://mint.gg/free-3d-models/sci-fi-supply-crate), [mossy boulder](https://mint.gg/free-3d-models/mossy-boulder), [dome tent](https://mint.gg/free-3d-models/dome-camping-tent), [hiking backpack](https://mint.gg/free-3d-models/hiking-backpack) and [camping lantern](https://mint.gg/free-3d-models/metal-camping-lantern). To regenerate, put the original GLBs in one directory named by their URL slugs, renaming mountain-goat.glb to goat.glb and bighorn-sheep.glb to sheep.glb. Run `node tools/pack-assets.ts /path/to/glbs` with ImageMagick installed. The converter uses meshoptimizer. On potato, it regenerates texture coordinates for the crate, backpack, lantern and tent with xatlas and transfers colours from the original surfaces using three-mesh-bvh. Both tools run offline and stay out of the game bundle.
 
 
-The player uses the [Grab3D rigged Hiker](https://grab3d.com/models/characters/hiker/) under CC0. To rebuild the three levels of detail, run `node tools/pack-hiker.mjs /path/to/hiker-rigged.glb`. The two included animation clips drive walking and running. The game positions limbs procedurally for climbing and crouching.
+The player uses the [Grab3D rigged Hiker](https://grab3d.com/models/characters/hiker/) under CC0. To rebuild the three levels of detail, run `node tools/pack-hiker.ts /path/to/hiker-rigged.glb`. The two included animation clips drive walking and running. The game positions limbs procedurally for climbing and crouching.
 
 The photographic panorama and materials are local versions of [Alps Field](https://polyhaven.com/a/alps_field), [Rock Face](https://polyhaven.com/a/rock_face), [Leafy Grass](https://polyhaven.com/a/leafy_grass), [Grass Path 2](https://polyhaven.com/a/grass_path_2) and [Brown Planks 03](https://polyhaven.com/a/brown_planks_03) from [Poly Haven](https://polyhaven.com/license) under CC0. The panorama is resized for two texture budgets. Barlow and Barlow Condensed are bundled through Fontsource under the SIL Open Font License.
 
