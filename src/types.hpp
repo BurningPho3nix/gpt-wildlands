@@ -26,37 +26,19 @@ struct Animal {
     float phase = 0.0f;
     float speed = 1.0f;
     float turnTimer = 0.0f;
+    int body = -1;
 };
 
 struct BulletMark {
     Vec3 position;
     Vec3 normal;
     float age = 0.0f;
-    int animalIndex = -1;
-    Vec3 animalLocalPosition;
-    Vec3 animalLocalNormal;
+    int body = -1;
 };
 
 struct FlyingBullet {
-    Vec3 start;
-    Vec3 target;
-    Vec3 normal;
-    float distance = 0.0f;
-    float traveled = 0.0f;
-    bool willHit = false;
-    int animalIndex = -1;
-    Vec3 animalLocalPosition;
-    Vec3 animalLocalNormal;
-};
-
-struct SurfaceHit {
-    Vec3 position;
-    Vec3 normal;
-    float distance = 0.0f;
-    bool hit = false;
-    int animalIndex = -1;
-    Vec3 animalLocalPosition;
-    Vec3 animalLocalNormal;
+    Vec3 position, velocity, previous;
+    float age = 0;
 };
 
 } // namespace vws

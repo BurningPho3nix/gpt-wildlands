@@ -1,9 +1,9 @@
 #pragma once
 
-#include "types.hpp"
+#include "models.hpp"
+#include "physics.hpp"
 
 #include <SDL3/SDL.h>
-#include <vulkan/vulkan.h>
 
 #include <array>
 #include <cmath>
@@ -39,148 +39,11 @@ public:
         reset();
     }
 
-    void handleEvent(const SDL_Event &event)
-    {
-        if (event.type == SDL_EVENT_MOUSE_MOTION && mouseCaptured) {
-            const float sensitivity = 0.12f * (1.0f - scopeAmount * 0.55f);
-            yaw += event.motion.xrel * sensitivity;
-            pitch = clamp(pitch - event.motion.yrel * sensitivity, -82.0f, 82.0f);
-        } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
-            if (event.button.button == SDL_BUTTON_LEFT) {
-                mouseCaptured = true;
-                fireMouseDown = true;
-                tryShoot();
-            } else if (event.button.button == SDL_BUTTON_RIGHT) {
-                mouseCaptured = true;
-                scoped = true;
-            }
-        } else if (event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
-            if (event.button.button == SDL_BUTTON_LEFT) {
-                fireMouseDown = false;
-            } else if (event.button.button == SDL_BUTTON_RIGHT) {
-                scoped = false;
-            }
-        } else if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
-            if (event.key.scancode == SDL_SCANCODE_SPACE) {
-                jumpQueued = true;
-            } else if (event.key.scancode == SDL_SCANCODE_R) {
-                reset();
-            } else if (event.key.scancode == SDL_SCANCODE_ESCAPE) {
-                mouseCaptured = false;
-                scoped = false;
-            }
-        }
-    }
+    void closePad();
 
-    void update(float deltaSeconds)
-    {
-        const bool *keys = SDL_GetKeyboardState(nullptr);
-        fireCooldown = std::max(0.0f, fireCooldown - deltaSeconds);
-        const SDL_MouseButtonFlags mouseButtons = SDL_GetMouseState(nullptr, nullptr);
-        const bool leftPressed = (mouseButtons & SDL_BUTTON_MASK(SDL_BUTTON_LEFT)) != 0;
-        if (leftPressed && !fireMouseDown) {
-            mouseCaptured = true;
-            tryShoot();
-        }
-        fireMouseDown = leftPressed;
+    void handleEvent(const SDL_Event &event);
 
-        const bool crouching = keys[SDL_SCANCODE_LCTRL] || keys[SDL_SCANCODE_RCTRL] || keys[SDL_SCANCODE_C];
-        crouchAmount += ((crouching ? 1.0f : 0.0f) - crouchAmount) * std::min(1.0f, deltaSeconds * 12.0f);
-        scopeAmount += ((scoped ? 1.0f : 0.0f) - scopeAmount) * std::min(1.0f, deltaSeconds * 14.0f);
-
-        Vec3 movement;
-        if (keys[SDL_SCANCODE_W]) {
-            movement += forwardVector();
-        }
-        if (keys[SDL_SCANCODE_S]) {
-            movement -= forwardVector();
-        }
-        if (keys[SDL_SCANCODE_D]) {
-            movement += rightVector();
-        }
-        if (keys[SDL_SCANCODE_A]) {
-            movement -= rightVector();
-        }
-
-        const bool sprinting = (keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT]) && !crouching && !scoped;
-        walking = movement.lengthSquared() > 0.0001f;
-        walkCycle += deltaSeconds * (walking ? (sprinting ? 10.0f : 7.0f) : 2.0f);
-
-        movement.y = 0.0f;
-        if (movement.lengthSquared() > 0.0001f) {
-            movement = movement.normalized();
-            const float speed = (sprinting ? 14.0f : 8.5f) * (1.0f - crouchAmount * 0.42f) * (1.0f - scopeAmount * 0.28f);
-            moveWithCollision(movement * speed * deltaSeconds);
-        }
-
-        position.x = clamp(position.x, -WorldHalfSize + 2.0f, WorldHalfSize - 2.0f);
-        position.z = clamp(position.z, -WorldHalfSize + 2.0f, WorldHalfSize - 2.0f);
-        const float floor = groundHeightAt(position.x, position.z) + currentEyeHeight();
-
-        if (jumpQueued && grounded && crouchAmount < 0.65f) {
-            verticalVelocity = 8.8f;
-            grounded = false;
-        }
-        jumpQueued = false;
-
-        if (grounded) {
-            const float heightError = floor - position.y;
-            verticalVelocity += heightError * 38.0f * deltaSeconds;
-            verticalVelocity *= std::pow(0.015f, deltaSeconds);
-        } else {
-            verticalVelocity -= 24.0f * deltaSeconds;
-        }
-
-        verticalVelocity = clamp(verticalVelocity, -32.0f, 14.0f);
-        position.y += verticalVelocity * deltaSeconds;
-        if (position.y < floor) {
-            position.y = floor;
-            verticalVelocity = 0.0f;
-            grounded = true;
-        } else if (position.y > floor + 0.08f) {
-            grounded = false;
-        }
-        if (position.y > MaxClimbHeight) {
-            position.y = MaxClimbHeight;
-            verticalVelocity = std::min(0.0f, verticalVelocity);
-        }
-
-        worldTime += deltaSeconds;
-        updateAnimals(deltaSeconds);
-        shotFlash = std::max(0.0f, shotFlash - deltaSeconds * 5.0f);
-        for (BulletMark &mark : bulletMarks) {
-            mark.age += deltaSeconds;
-        }
-
-        constexpr float bulletSpeed = 95.0f;
-        for (auto bullet = flyingBullets.begin(); bullet != flyingBullets.end();) {
-            bullet->traveled += bulletSpeed * deltaSeconds;
-            if (bullet->traveled >= bullet->distance) {
-                if (bullet->willHit) {
-                    bulletMarks.push_back({bullet->target,
-                                           bullet->normal,
-                                           0.0f,
-                                           bullet->animalIndex,
-                                           bullet->animalLocalPosition,
-                                           bullet->animalLocalNormal});
-                    if (bulletMarks.size() > 120) {
-                        bulletMarks.erase(bulletMarks.begin());
-                    }
-                }
-                bullet = flyingBullets.erase(bullet);
-            } else {
-                ++bullet;
-            }
-        }
-
-        fpsTimer += deltaSeconds;
-        ++fpsFrames;
-        if (fpsTimer >= 0.35f) {
-            currentFps = float(fpsFrames) / fpsTimer;
-            fpsFrames = 0;
-            fpsTimer = 0.0f;
-        }
-    }
+    void update(float deltaSeconds);
 
     void setRelativeMouseMode(SDL_Window *window) const
     {
@@ -189,8 +52,8 @@ public:
 
     Mat4 viewProjection(float aspect) const
     {
-        const float fov = 70.0f + (28.0f - 70.0f) * scopeAmount;
-        return Mat4::perspective(fov, aspect, 0.05f, 240.0f) *
+        const float fov = 74.f + (31.f - 74.f) * scopeAmount + (physics.sliding() ? 3.f : 0.f);
+        return Mat4::perspective(fov, aspect, 0.05f, 380.0f) *
                Mat4::lookAt(position, position + forwardVector(), {0.0f, 1.0f, 0.0f});
     }
 
@@ -199,97 +62,36 @@ public:
         return position.z >= MirrorFaceZ ? -1.0f : 1.0f;
     }
 
-    bool mirrorScreenRect(int targetWidth, int targetHeight, float aspect, VkRect2D *rect) const
-    {
-        const float mirrorGround = terrainHeightAt(0.0f, MirrorZ);
-        const float mirrorWidth = 26.0f;
-        const float mirrorHeight = 8.2f;
-        const float y0 = mirrorGround + 0.55f;
-        const float y1 = mirrorGround + mirrorHeight;
-        const float z = MirrorFaceZ;
-        const std::array<Vec3, 4> corners{{
-            {-mirrorWidth * 0.5f, y0, z},
-            {mirrorWidth * 0.5f, y0, z},
-            {mirrorWidth * 0.5f, y1, z},
-            {-mirrorWidth * 0.5f, y1, z},
-        }};
-
-        const Mat4 mvp = viewProjection(aspect);
-        float minX = 1.0f;
-        float minY = 1.0f;
-        float maxX = -1.0f;
-        float maxY = -1.0f;
-        bool anyVisible = false;
-        for (const Vec3 &p : corners) {
-            const float clipX = mvp.m[0] * p.x + mvp.m[4] * p.y + mvp.m[8] * p.z + mvp.m[12];
-            const float clipY = mvp.m[1] * p.x + mvp.m[5] * p.y + mvp.m[9] * p.z + mvp.m[13];
-            const float clipW = mvp.m[3] * p.x + mvp.m[7] * p.y + mvp.m[11] * p.z + mvp.m[15];
-            if (clipW <= 0.001f) {
-                continue;
-            }
-            const float ndcX = clipX / clipW;
-            const float ndcY = clipY / clipW;
-            minX = std::min(minX, ndcX);
-            minY = std::min(minY, ndcY);
-            maxX = std::max(maxX, ndcX);
-            maxY = std::max(maxY, ndcY);
-            anyVisible = true;
-        }
-        if (!anyVisible || maxX < -1.0f || minX > 1.0f || maxY < -1.0f || minY > 1.0f) {
-            return false;
-        }
-
-        minX = clamp(minX, -1.0f, 1.0f);
-        maxX = clamp(maxX, -1.0f, 1.0f);
-        minY = clamp(minY, -1.0f, 1.0f);
-        maxY = clamp(maxY, -1.0f, 1.0f);
-        const int x0 = std::max(0, int(std::floor((minX * 0.5f + 0.5f) * float(targetWidth))));
-        const int x1 = std::min(targetWidth, int(std::ceil((maxX * 0.5f + 0.5f) * float(targetWidth))));
-        const int y0Screen = std::max(0, int(std::floor((0.5f - maxY * 0.5f) * float(targetHeight))));
-        const int y1Screen = std::min(targetHeight, int(std::ceil((0.5f - minY * 0.5f) * float(targetHeight))));
-        if (x1 <= x0 || y1Screen <= y0Screen) {
-            return false;
-        }
-        rect->offset = {x0, y0Screen};
-        rect->extent = {static_cast<uint32_t>(x1 - x0), static_cast<uint32_t>(y1Screen - y0Screen)};
-        return true;
-    }
-
-    void updateWindowTitle(SDL_Window *window) const
-    {
-        const std::string title = "Wildlands | FPS " + std::to_string(int(currentFps)) +
-            " | Pos " + std::to_string(int(position.x)) + ", " + std::to_string(int(position.y)) + ", " + std::to_string(int(position.z)) +
-            " | Shots " + std::to_string(totalShots) + " | Hits " + std::to_string(bulletMarks.size());
-        SDL_SetWindowTitle(window, title.c_str());
-    }
+    void updateWindowTitle(SDL_Window *window) const;
 
     Vec3 cameraPosition() const { return position; }
     float getWorldTime() const { return worldTime; }
 
     void buildWorldMeshes(std::vector<Vertex> &triangles, std::vector<Vertex> &lines) const
     {
-        triangles = staticWorldTriangles;
-        lines = staticWorldLines;
-        addAnimals(triangles, lines);
-        if (pitch < -12.0f) {
-            addPlayerModel(triangles, position, yaw, pitch, crouchAmount, false, true);
-        }
+        triangles.clear();
+        lines.clear();
+        addActors(triangles);
+        if (pitch < -32.f)
+            addPlayerModel(triangles, position, yaw, crouchAmount, false, false);
+        addViewInstrument(triangles);
         addFlyingBullets(triangles, lines);
         addBulletMarks(triangles);
     }
 
     void buildReflectionMeshes(std::vector<Vertex> &triangles, std::vector<Vertex> &lines) const
     {
-        triangles = staticReflectionTriangles;
-        lines = staticReflectionLines;
-        const size_t dynamicTriangleStart = triangles.size();
-        const size_t dynamicLineStart = lines.size();
-        addAnimals(triangles, lines);
-        addPlayerModel(triangles, position, yaw, pitch, crouchAmount, true, true);
+        triangles.clear();
+        lines.clear();
+        addActors(triangles);
+        addPlayerModel(triangles, position, yaw, crouchAmount, true, true);
         addFlyingBullets(triangles, lines);
-        mirrorVerticesAcrossMirror(triangles, dynamicTriangleStart);
-        mirrorVerticesAcrossMirror(lines, dynamicLineStart);
+        addBulletMarks(triangles);
+        mirrorVerticesAcrossMirror(triangles);
+        mirrorVerticesAcrossMirror(lines);
     }
+
+    const std::vector<Vertex> &landscape() const { return staticWorldTriangles; }
 
     void buildMirrorMeshes(std::vector<Vertex> &triangles, std::vector<Vertex> &lines) const
     {
@@ -302,45 +104,32 @@ public:
         triangles = staticMirrorMaskTriangles;
     }
 
-    void buildOverlay(std::vector<Vertex> &triangles, std::vector<Vertex> &lines, float aspect) const
-    {
-        triangles.clear();
-        lines.clear();
+    void buildOverlay(std::vector<Vertex> &triangles, std::vector<Vertex> &lines, float aspect) const;
 
-        const Vec3 crosshair = shotFlash > 0.0f ? Vec3{1.0f, 0.70f, 0.24f} : Vec3{0.82f, 0.94f, 0.90f};
-        const float gap = scopeAmount > 0.5f ? 0.013f : 0.020f;
-        const float length = scopeAmount > 0.5f ? 0.025f : 0.040f;
-        addDisc2D(triangles, {0.0f, 0.0f, 0.0f}, 0.0038f, aspect, crosshair, 20);
-        addLine2D(lines, {-length / aspect, 0.0f, 0.0f}, {-gap / aspect, 0.0f, 0.0f}, crosshair);
-        addLine2D(lines, {gap / aspect, 0.0f, 0.0f}, {length / aspect, 0.0f, 0.0f}, crosshair);
-        addLine2D(lines, {0.0f, -length, 0.0f}, {0.0f, -gap, 0.0f}, crosshair);
-        addLine2D(lines, {0.0f, gap, 0.0f}, {0.0f, length, 0.0f}, crosshair);
-
-        if (scopeAmount > 0.02f) {
-            const float radius = 0.68f + scopeAmount * 0.06f;
-            const Vec3 scopeColor{0.34f, 0.78f, 0.72f};
-            addAnnulus2D(triangles, radius, 0.0065f, aspect, scopeColor, 128);
-            addLine2D(lines, {-radius / aspect, 0.0f, 0.0f}, {radius / aspect, 0.0f, 0.0f}, scopeColor);
-            addLine2D(lines, {0.0f, -radius, 0.0f}, {0.0f, radius, 0.0f}, scopeColor);
-        }
-    }
-
-private:
+  private:
+    Models models;
+    Physics physics;
+    struct CargoModel {
+        int body;
+        bool round;
+    };
+    std::vector<CargoModel> cargo;
+    SDL_Gamepad *pad = nullptr;
+    double accumulator = 0;
+    bool focused = true, triggerDown = false, showHelp = false;
+    std::vector<Animal> initialAnimals;
     std::vector<WorldBox> worldBoxes;
+    std::vector<WorldBox> stationFootprints;
     std::vector<Animal> animals;
     std::vector<FlyingBullet> flyingBullets;
     std::vector<BulletMark> bulletMarks;
     std::vector<Vertex> staticWorldTriangles;
-    std::vector<Vertex> staticWorldLines;
-    std::vector<Vertex> staticReflectionTriangles;
-    std::vector<Vertex> staticReflectionLines;
     std::vector<Vertex> staticMirrorMaskTriangles;
     std::vector<Vertex> staticMirrorTriangles;
     std::vector<Vertex> staticMirrorLines;
     Vec3 position{0.0f, 1.7f, 74.0f};
     float yaw = -90.0f;
     float pitch = 0.0f;
-    float verticalVelocity = 0.0f;
     float shotFlash = 0.0f;
     float fpsTimer = 0.0f;
     float currentFps = 0.0f;
@@ -352,10 +141,7 @@ private:
     int totalShots = 0;
     int fpsFrames = 0;
     bool walking = false;
-    bool grounded = true;
-    bool jumpQueued = false;
     bool mouseCaptured = false;
-    bool fireMouseDown = false;
     bool scoped = false;
 
     void buildWorld()
@@ -364,15 +150,7 @@ private:
             worldBoxes.push_back({{x, y, z}, {sx, sy, sz}, color, true});
         };
 
-        addBox(0.0f, 7.5f, -96.0f, 78.0f, 15.0f, 3.0f, {0.62f, 0.60f, 0.56f});  // long wall — warm concrete
-        addBox(-54.0f, 5.5f, -56.0f, 28.0f, 11.0f, 26.0f, {0.52f, 0.50f, 0.48f}); // left building — grey stone
-        addBox(54.0f, 8.0f, -46.0f, 25.0f, 16.0f, 25.0f, {0.58f, 0.46f, 0.38f});  // right building — sandstone
-        addBox(0.0f, 3.0f, -28.0f, 34.0f, 6.0f, 22.0f, {0.45f, 0.43f, 0.42f});    // central platform — dark concrete
-        addBox(-28.0f, 9.0f, -14.0f, 10.0f, 18.0f, 10.0f, {0.68f, 0.56f, 0.40f}); // left tower — warm brick
-        addBox(28.0f, 12.0f, -10.0f, 9.0f, 24.0f, 9.0f, {0.44f, 0.48f, 0.58f});   // right tower — blue-grey
-        addBox(0.0f, 0.6f, 18.0f, 56.0f, 1.2f, 20.0f, {0.38f, 0.40f, 0.38f});     // ground slab — mossy stone
-        addBox(-78.0f, 3.0f, 12.0f, 20.0f, 6.0f, 48.0f, {0.50f, 0.52f, 0.46f});   // left bunker — olive concrete
-        addBox(82.0f, 4.0f, 22.0f, 22.0f, 8.0f, 42.0f, {0.54f, 0.48f, 0.52f});    // right bunker — mauve stone
+        addBox(0.f, 2.2f, -28.f, 23.f, 4.4f, 15.f, {.31f, .28f, .23f});
         for (int i = 0; i < 9; ++i) {
             addBox(-14.0f + i * 3.5f, 0.35f + i * 0.45f, 48.0f - i * 4.0f, 6.0f, 0.7f + i * 0.25f, 4.0f, {0.60f, 0.52f, 0.40f});
         }
@@ -399,9 +177,9 @@ private:
                                0.4f + phase});
         };
 
-        addAnimal(-18.0f, 62.0f, 0, 1.02f, 0.30f, 0.55f);
-        addAnimal(20.0f, 44.0f, 1, 0.92f, 2.10f, 0.45f);
-        addAnimal(-9.0f, 34.0f, 2, 0.56f, 4.00f, 0.75f);
+        addAnimal(14.3f, 73.0f, 0, 1.02f, 0.30f, 0.55f);
+        addAnimal(31.0f, 74.0f, 1, 0.92f, 2.10f, 0.45f);
+        addAnimal(18.5f, 77.0f, 2, 0.56f, 4.00f, 0.75f);
 
         int addedAnimals = 0;
         for (int i = 0; i < 70 && addedAnimals < 18; ++i) {
@@ -433,52 +211,9 @@ private:
         }
     }
 
-    void buildStaticMeshes()
-    {
-        staticWorldTriangles.clear();
-        staticWorldLines.clear();
-        addGround(staticWorldTriangles, staticWorldLines);
-        addNature(staticWorldTriangles, staticWorldLines);
-        addWorldGeometry(staticWorldTriangles, staticWorldLines);
+    void buildStaticMeshes();
 
-        staticReflectionTriangles = staticWorldTriangles;
-        staticReflectionLines = staticWorldLines;
-        mirrorVerticesAcrossMirror(staticReflectionTriangles);
-        mirrorVerticesAcrossMirror(staticReflectionLines);
-
-        const float mirrorGround = terrainHeightAt(0.0f, MirrorZ);
-        const float mirrorWidth = 26.0f;
-        const float mirrorHeight = 8.2f;
-        const float y0 = mirrorGround + 0.55f;
-        const float y1 = mirrorGround + mirrorHeight;
-        const float z = MirrorFaceZ;
-        const Vec3 color{1.0f, 1.0f, 1.0f};
-        addTriangle(staticMirrorMaskTriangles, {-mirrorWidth * 0.5f, y0, z}, {mirrorWidth * 0.5f, y0, z}, {mirrorWidth * 0.5f, y1, z}, color);
-        addTriangle(staticMirrorMaskTriangles, {-mirrorWidth * 0.5f, y0, z}, {mirrorWidth * 0.5f, y1, z}, {-mirrorWidth * 0.5f, y1, z}, color);
-
-        addMirror(staticMirrorTriangles, staticMirrorLines);
-    }
-
-    void reset()
-    {
-        position = {0.0f, groundHeightAt(0.0f, 74.0f) + PlayerEyeHeight, 74.0f};
-        yaw = -90.0f;
-        pitch = 0.0f;
-        verticalVelocity = 0.0f;
-        shotFlash = 0.0f;
-        walkCycle = 0.0f;
-        crouchAmount = 0.0f;
-        scopeAmount = 0.0f;
-        fireCooldown = 0.0f;
-        totalShots = 0;
-        walking = false;
-        grounded = true;
-        jumpQueued = false;
-        fireMouseDown = false;
-        scoped = false;
-        flyingBullets.clear();
-        bulletMarks.clear();
-    }
+    void reset();
 
     Vec3 forwardVector() const
     {
@@ -512,22 +247,6 @@ private:
         return Vec3{left - right, step * 2.0f, back - front}.normalized();
     }
 
-    float groundHeightAt(float x, float z) const
-    {
-        float height = terrainHeightAt(x, z);
-        for (const WorldBox &box : worldBoxes) {
-            const Vec3 half = box.size * 0.5f;
-            if (x >= box.center.x - half.x && x <= box.center.x + half.x &&
-                z >= box.center.z - half.z && z <= box.center.z + half.z) {
-                const float top = box.center.y + half.y;
-                if (top <= MaxClimbHeight) {
-                    height = std::max(height, top);
-                }
-            }
-        }
-        return height;
-    }
-
     static bool circleOverlapsAabb(float circleX, float circleZ, float radius, const Vec3 &center, const Vec3 &size)
     {
         const float minX = center.x - size.x * 0.5f;
@@ -554,6 +273,9 @@ private:
             return true;
         }
 
+        for (const auto &footprint : stationFootprints)
+            if (circleOverlapsAabb(x, z, radius, footprint.center, footprint.size))
+                return true;
         for (const WorldBox &box : worldBoxes) {
             if (circleOverlapsAabb(x, z, radius + 1.2f, box.center, box.size)) {
                 return true;
@@ -578,354 +300,13 @@ private:
         return std::atan2(-dz, dx) / DegToRad;
     }
 
-    void updateAnimals(float deltaSeconds)
-    {
-        for (size_t i = 0; i < animals.size(); ++i) {
-            Animal &animal = animals[i];
-            const float radius = (animal.kind == 0 ? 1.22f : animal.kind == 1 ? 1.08f : 0.52f) * animal.scale;
-            const int seedBase = int(worldTime * 100.0f) + int(i) * 997;
+    void updateAnimals(float deltaSeconds);
 
-            animal.turnTimer -= deltaSeconds;
-            if (animal.turnTimer <= 0.0f) {
-                const float turn = (deterministic01(seedBase + 11) - 0.5f) * 150.0f;
-                animal.targetYaw = wrapDegrees(animal.yaw + turn);
-                animal.turnTimer = 0.55f + deterministic01(seedBase + 23) * 2.25f;
-            }
+    void releaseControls();
 
-            const float edge = WorldHalfSize - 18.0f;
-            if (std::abs(animal.position.x) > edge || std::abs(animal.position.z) > edge) {
-                animal.targetYaw = yawForDirection(-animal.position.x, -animal.position.z);
-                animal.turnTimer = std::min(animal.turnTimer, 0.45f);
-            }
+    void usePrimary();
 
-            const float yawDelta = wrapDegrees(animal.targetYaw - animal.yaw);
-            animal.yaw = wrapDegrees(animal.yaw + clamp(yawDelta, -95.0f * deltaSeconds, 95.0f * deltaSeconds));
-
-            const float yawRad = animal.yaw * DegToRad;
-            const Vec3 direction{std::cos(yawRad), 0.0f, -std::sin(yawRad)};
-            const float moveSpeed = (animal.kind == 2 ? 1.6f : animal.kind == 1 ? 0.9f : 1.2f) * animal.speed;
-            Vec3 candidate = animal.position + direction * moveSpeed * deltaSeconds;
-
-            if (animalPositionBlocked(candidate.x, candidate.z, radius)) {
-                const float turn = 105.0f + deterministic01(seedBase + 37) * 120.0f;
-                animal.targetYaw = wrapDegrees(animal.yaw + turn);
-                animal.yaw = animal.targetYaw;
-                animal.turnTimer = 0.35f + deterministic01(seedBase + 41) * 0.8f;
-                const float newYawRad = animal.yaw * DegToRad;
-                const Vec3 newDirection{std::cos(newYawRad), 0.0f, -std::sin(newYawRad)};
-                candidate = animal.position + newDirection * moveSpeed * deltaSeconds;
-            }
-
-            if (!animalPositionBlocked(candidate.x, candidate.z, radius)) {
-                animal.position.x = clamp(candidate.x, -WorldHalfSize + 7.0f, WorldHalfSize - 7.0f);
-                animal.position.z = clamp(candidate.z, -WorldHalfSize + 7.0f, WorldHalfSize - 7.0f);
-                animal.position.y = terrainHeightAt(animal.position.x, animal.position.z) + 0.04f;
-            }
-        }
-    }
-
-    bool playerOverlapsObjectAt(float x, float z) const
-    {
-        constexpr float playerRadius = 0.62f;
-        const float playerBottom = position.y - currentEyeHeight();
-        const float playerTop = position.y + 0.18f;
-
-        auto verticalOverlap = [&](float bottom, float top) {
-            return playerTop > bottom && playerBottom < top;
-        };
-
-        const float mirrorGround = terrainHeightAt(0.0f, MirrorZ);
-        const float mirrorWidth = 26.0f;
-        const float mirrorHeight = 8.2f;
-        const Vec3 mirrorCenter{0.0f, mirrorGround + mirrorHeight * 0.5f, MirrorZ + 0.18f};
-        const Vec3 mirrorSize{mirrorWidth + 1.4f, mirrorHeight + 1.2f, 0.90f};
-        if (verticalOverlap(mirrorGround, mirrorGround + mirrorHeight + 1.0f) &&
-            circleOverlapsAabb(x, z, playerRadius, mirrorCenter, mirrorSize)) {
-            return true;
-        }
-
-        for (int i = 0; i < 34; ++i) {
-            const float treeX = -130.0f + deterministic01(i * 41 + 2) * 260.0f;
-            const float treeZ = -132.0f + deterministic01(i * 47 + 8) * 264.0f;
-            if ((std::abs(treeX) < 24.0f && treeZ > 36.0f && treeZ < 76.0f) || std::abs(treeZ - MirrorZ) < 7.0f) {
-                continue;
-            }
-            const float treeBottom = terrainHeightAt(treeX, treeZ);
-            const float trunkHeight = 1.7f + deterministic01(i * 19) * 1.6f;
-            const float dx = x - treeX;
-            const float dz = z - treeZ;
-            constexpr float treeRadius = 0.92f;
-            if (verticalOverlap(treeBottom, treeBottom + trunkHeight + 0.4f) &&
-                dx * dx + dz * dz < (playerRadius + treeRadius) * (playerRadius + treeRadius)) {
-                return true;
-            }
-        }
-
-        for (const Animal &animal : animals) {
-            const float animalHeight = (animal.kind == 2 ? 0.95f : 1.75f) * animal.scale;
-            const float animalRadius = (animal.kind == 0 ? 1.22f : animal.kind == 1 ? 1.08f : 0.52f) * animal.scale;
-            const float dx = x - animal.position.x;
-            const float dz = z - animal.position.z;
-            if (verticalOverlap(animal.position.y, animal.position.y + animalHeight) &&
-                dx * dx + dz * dz < (playerRadius + animalRadius) * (playerRadius + animalRadius)) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    void moveWithCollision(const Vec3 &delta)
-    {
-        Vec3 candidate = position;
-        candidate.x = clamp(candidate.x + delta.x, -WorldHalfSize + 2.0f, WorldHalfSize - 2.0f);
-        if (!playerOverlapsObjectAt(candidate.x, candidate.z)) {
-            position.x = candidate.x;
-        }
-
-        candidate = position;
-        candidate.z = clamp(candidate.z + delta.z, -WorldHalfSize + 2.0f, WorldHalfSize - 2.0f);
-        if (!playerOverlapsObjectAt(candidate.x, candidate.z)) {
-            position.z = candidate.z;
-        }
-    }
-
-    static bool intersectRayBox(const Vec3 &origin, const Vec3 &direction, const WorldBox &box, float *hitDistance, Vec3 *hitNormal)
-    {
-        const Vec3 minCorner = box.center - box.size * 0.5f;
-        const Vec3 maxCorner = box.center + box.size * 0.5f;
-        float tMin = 0.001f;
-        float tMax = 500.0f;
-        Vec3 enterNormal;
-
-        auto testAxis = [&](float originAxis, float directionAxis, float minAxis, float maxAxis, const Vec3 &axisNormal) {
-            if (std::abs(directionAxis) < 0.0001f) {
-                return originAxis >= minAxis && originAxis <= maxAxis;
-            }
-            float t1 = (minAxis - originAxis) / directionAxis;
-            float t2 = (maxAxis - originAxis) / directionAxis;
-            Vec3 normal = -axisNormal;
-            if (t1 > t2) {
-                std::swap(t1, t2);
-                normal = axisNormal;
-            }
-            if (t1 > tMin) {
-                tMin = t1;
-                enterNormal = normal;
-            }
-            tMax = std::min(tMax, t2);
-            return tMin <= tMax;
-        };
-
-        if (!testAxis(origin.x, direction.x, minCorner.x, maxCorner.x, {1.0f, 0.0f, 0.0f}) ||
-            !testAxis(origin.y, direction.y, minCorner.y, maxCorner.y, {0.0f, 1.0f, 0.0f}) ||
-            !testAxis(origin.z, direction.z, minCorner.z, maxCorner.z, {0.0f, 0.0f, 1.0f})) {
-            return false;
-        }
-
-        *hitDistance = tMin;
-        *hitNormal = enterNormal;
-        return true;
-    }
-
-    SurfaceHit traceShot(const Vec3 &origin, const Vec3 &direction) const
-    {
-        SurfaceHit best;
-        best.distance = 500.0f;
-        for (float t = 0.5f; t < best.distance; t += 1.0f) {
-            const Vec3 p = origin + direction * t;
-            if (std::abs(p.x) > WorldHalfSize || std::abs(p.z) > WorldHalfSize) {
-                break;
-            }
-            const float terrain = terrainHeightAt(p.x, p.z);
-            if (p.y <= terrain) {
-                best = {{p.x, terrain, p.z}, terrainNormalAt(p.x, p.z), t, true};
-                break;
-            }
-        }
-        for (const WorldBox &box : worldBoxes) {
-            float distance = 0.0f;
-            Vec3 normal;
-            if (intersectRayBox(origin, direction, box, &distance, &normal) && distance < best.distance) {
-                best = {origin + direction * distance, normal, distance, true};
-            }
-        }
-
-        const float mirrorGround = terrainHeightAt(0.0f, MirrorZ);
-        const WorldBox mirrorBox{
-            {0.0f, mirrorGround + 4.1f, MirrorZ + 0.18f},
-            {27.4f, 9.4f, 0.90f},
-            {0.05f, 0.06f, 0.08f},
-            true,
-        };
-        float mirrorDistance = 0.0f;
-        Vec3 mirrorNormal;
-        if (intersectRayBox(origin, direction, mirrorBox, &mirrorDistance, &mirrorNormal) && mirrorDistance < best.distance) {
-            best = {origin + direction * mirrorDistance, mirrorNormal, mirrorDistance, true};
-        }
-
-        for (int i = 0; i < 34; ++i) {
-            const float treeX = -130.0f + deterministic01(i * 41 + 2) * 260.0f;
-            const float treeZ = -132.0f + deterministic01(i * 47 + 8) * 264.0f;
-            if ((std::abs(treeX) < 24.0f && treeZ > 36.0f && treeZ < 76.0f) || std::abs(treeZ - MirrorZ) < 7.0f) {
-                continue;
-            }
-            const float treeY = terrainHeightAt(treeX, treeZ) + 0.10f;
-            const float trunkHeight = 1.7f + deterministic01(i * 19) * 1.6f;
-            const WorldBox trunkBox{
-                {treeX, treeY + trunkHeight * 0.5f, treeZ},
-                {0.82f, trunkHeight, 0.82f},
-                {0.25f, 0.16f, 0.09f},
-                true,
-            };
-            float treeDistance = 0.0f;
-            Vec3 treeNormal;
-            if (intersectRayBox(origin, direction, trunkBox, &treeDistance, &treeNormal) && treeDistance < best.distance) {
-                best = {origin + direction * treeDistance, treeNormal, treeDistance, true};
-            }
-        }
-
-        for (size_t animalIndex = 0; animalIndex < animals.size(); ++animalIndex) {
-            const Animal &animal = animals[animalIndex];
-            const Vec3 bodyLocalCenter = animal.kind == 0
-                ? Vec3{0.0f, 0.82f, 0.0f}
-                : animal.kind == 1
-                    ? Vec3{0.0f, 0.56f, 0.0f}
-                    : Vec3{0.0f, 0.28f, 0.0f};
-            const Vec3 bodySize = animal.kind == 0
-                ? Vec3{1.70f, 0.72f, 0.58f} * animal.scale
-                : animal.kind == 1
-                    ? Vec3{1.72f, 0.72f, 0.72f} * animal.scale
-                    : Vec3{1.05f, 0.44f, 0.44f} * animal.scale;
-            const Vec3 bodyCenter = animal.position + rotateY(bodyLocalCenter * animal.scale, animal.yaw);
-            const WorldBox bodyBox{bodyCenter, bodySize, {0.55f, 0.25f, 0.16f}, true};
-
-            auto localSurfaceHit = [](const Vec3 &localHit, const Vec3 &localCenter, const Vec3 &size, Vec3 *localNormal) {
-                const Vec3 half = size * 0.5f;
-                Vec3 surface{
-                    clamp(localHit.x, localCenter.x - half.x, localCenter.x + half.x),
-                    clamp(localHit.y, localCenter.y - half.y, localCenter.y + half.y),
-                    clamp(localHit.z, localCenter.z - half.z, localCenter.z + half.z),
-                };
-                const float dxMin = std::abs(localHit.x - (localCenter.x - half.x));
-                const float dxMax = std::abs(localHit.x - (localCenter.x + half.x));
-                const float dyMin = std::abs(localHit.y - (localCenter.y - half.y));
-                const float dyMax = std::abs(localHit.y - (localCenter.y + half.y));
-                const float dzMin = std::abs(localHit.z - (localCenter.z - half.z));
-                const float dzMax = std::abs(localHit.z - (localCenter.z + half.z));
-                float bestFace = dxMin;
-                int face = 0;
-                auto testFace = [&](float distance, int candidateFace) {
-                    if (distance < bestFace) {
-                        bestFace = distance;
-                        face = candidateFace;
-                    }
-                };
-                testFace(dxMax, 1);
-                testFace(dyMin, 2);
-                testFace(dyMax, 3);
-                testFace(dzMin, 4);
-                testFace(dzMax, 5);
-                if (face == 0) {
-                    surface.x = localCenter.x - half.x;
-                    *localNormal = {-1.0f, 0.0f, 0.0f};
-                } else if (face == 1) {
-                    surface.x = localCenter.x + half.x;
-                    *localNormal = {1.0f, 0.0f, 0.0f};
-                } else if (face == 2) {
-                    surface.y = localCenter.y - half.y;
-                    *localNormal = {0.0f, -1.0f, 0.0f};
-                } else if (face == 3) {
-                    surface.y = localCenter.y + half.y;
-                    *localNormal = {0.0f, 1.0f, 0.0f};
-                } else if (face == 4) {
-                    surface.z = localCenter.z - half.z;
-                    *localNormal = {0.0f, 0.0f, -1.0f};
-                } else {
-                    surface.z = localCenter.z + half.z;
-                    *localNormal = {0.0f, 0.0f, 1.0f};
-                }
-                return surface;
-            };
-
-            float animalDistance = 0.0f;
-            Vec3 animalNormal;
-            if (intersectRayBox(origin, direction, bodyBox, &animalDistance, &animalNormal) && animalDistance < best.distance) {
-                const Vec3 hitPosition = origin + direction * animalDistance;
-                const Vec3 localHit = rotateY(hitPosition - animal.position, -animal.yaw);
-                Vec3 localNormal;
-                const Vec3 localPosition = localSurfaceHit(localHit, bodyLocalCenter * animal.scale, bodySize, &localNormal);
-                best = {hitPosition,
-                        rotateY(localNormal, animal.yaw).normalized(),
-                        animalDistance,
-                        true,
-                        static_cast<int>(animalIndex),
-                        localPosition,
-                        localNormal};
-            }
-
-            const Vec3 headLocalCenter = animal.kind == 0
-                ? Vec3{1.12f, 1.36f, -0.02f}
-                : animal.kind == 1
-                    ? Vec3{0.78f, 0.62f, 0.0f}
-                    : Vec3{0.48f, 0.48f, 0.0f};
-            const Vec3 headSize = animal.kind == 2
-                ? Vec3{0.42f, 0.36f, 0.34f} * animal.scale
-                : animal.kind == 1
-                    ? Vec3{0.62f, 0.50f, 0.48f} * animal.scale
-                    : Vec3{0.58f, 0.40f, 0.34f} * animal.scale;
-            const WorldBox headBox{animal.position + rotateY(headLocalCenter * animal.scale, animal.yaw),
-                                   headSize,
-                                   {0.55f, 0.25f, 0.16f},
-                                   true};
-            if (intersectRayBox(origin, direction, headBox, &animalDistance, &animalNormal) && animalDistance < best.distance) {
-                const Vec3 hitPosition = origin + direction * animalDistance;
-                const Vec3 localHit = rotateY(hitPosition - animal.position, -animal.yaw);
-                Vec3 localNormal;
-                const Vec3 localPosition = localSurfaceHit(localHit, headLocalCenter * animal.scale, headSize, &localNormal);
-                best = {hitPosition,
-                        rotateY(localNormal, animal.yaw).normalized(),
-                        animalDistance,
-                        true,
-                        static_cast<int>(animalIndex),
-                        localPosition,
-                        localNormal};
-            }
-        }
-        return best;
-    }
-
-    void tryShoot()
-    {
-        if (fireCooldown > 0.0f) {
-            return;
-        }
-        fireCooldown = 0.16f;
-        shoot();
-    }
-
-    void shoot()
-    {
-        ++totalShots;
-        shotFlash = 1.0f;
-        const Vec3 direction = forwardVector();
-        const Vec3 start = position + rightVector() * 0.18f + direction * 0.45f + Vec3{0.0f, -0.10f, 0.0f};
-        const SurfaceHit hit = traceShot(position, direction);
-        if (hit.hit) {
-            const float distance = std::max(0.2f, (hit.position - start).length());
-            flyingBullets.push_back({start,
-                                     hit.position,
-                                     hit.normal,
-                                     distance,
-                                     0.0f,
-                                     true,
-                                     hit.animalIndex,
-                                     hit.animalLocalPosition,
-                                     hit.animalLocalNormal});
-        } else {
-            flyingBullets.push_back({start, start + direction * 180.0f, {0.0f, 1.0f, 0.0f}, 180.0f, 0.0f, false});
-        }
-    }
+    void simulate(float dt, const MotionInput &input);
 
     static void mirrorVerticesAcrossMirror(std::vector<Vertex> &vertices, size_t startIndex = 0)
     {
@@ -1074,17 +455,6 @@ private:
         return {v.x * c + v.z * s, v.y, -v.x * s + v.z * c};
     }
 
-    static void addTransformedBox(std::vector<Vertex> &triangles, const Vec3 &center, const Vec3 &size, const Vec3 &color, float yawDegrees = 0.0f)
-    {
-        std::vector<Vertex> local;
-        addBox(local, {0.0f, 0.0f, 0.0f}, size, color);
-        for (Vertex &v : local) {
-            v.position = rotateY(v.position, yawDegrees) + center;
-            v.normal = rotateY(v.normal, yawDegrees);
-            triangles.push_back(v);
-        }
-    }
-
     static void addSegmentBox(std::vector<Vertex> &triangles, const Vec3 &start, const Vec3 &end, float thickness, const Vec3 &color)
     {
         const Vec3 delta = end - start;
@@ -1149,16 +519,9 @@ private:
         }
     }
 
-    void addSky(std::vector<Vertex> &triangles) const
+    void addGround(std::vector<Vertex> &triangles) const
     {
-        const float y = -20.0f;
-        addTriangle(triangles, {-220.0f, y, -220.0f}, {220.0f, y, -220.0f}, {220.0f, 160.0f, -220.0f}, {0.38f, 0.55f, 0.72f});
-        addTriangle(triangles, {-220.0f, y, -220.0f}, {220.0f, 160.0f, -220.0f}, {-220.0f, 160.0f, -220.0f}, {0.14f, 0.18f, 0.28f});
-    }
-
-    void addGround(std::vector<Vertex> &triangles, std::vector<Vertex> &lines) const
-    {
-        constexpr int cells = 60;
+        constexpr int cells = 100;
         const float step = (WorldHalfSize * 2.0f) / float(cells);
         for (int z = 0; z < cells; ++z) {
             for (int x = 0; x < cells; ++x) {
@@ -1180,11 +543,9 @@ private:
                     const float broad = std::sin(p.x * 0.045f) * std::cos(p.z * 0.052f);
                     const float fine = std::sin(p.x * 0.19f + p.z * 0.14f) * 0.5f;
                     const float shade = 0.91f + broad * 0.055f + fine * 0.025f;
-                    return Vec3{
-                        (0.105f + lush * 0.065f) * shade,
-                        (0.30f + lush * 0.22f) * shade,
-                        (0.085f + lush * 0.065f) * shade,
-                    };
+                    Vec3 grass{(.16f + lush * .08f) * shade, (.25f + lush * .14f) * shade,
+                               (.10f + lush * .05f) * shade};
+                    return grass + (Vec3{.40f, .29f, .16f} - grass) * trail(p.x, p.z);
                 };
                 const Vec3 ca = terrainColor(a);
                 const Vec3 cb = terrainColor(b);
@@ -1196,147 +557,29 @@ private:
         }
     }
 
-    static void addAnimalModel(std::vector<Vertex> &triangles, std::vector<Vertex> &lines, const Animal &animal, float time)
+    void addActors(std::vector<Vertex> &triangles) const;
+
+    void addNature(std::vector<Vertex> &out) const;
+
+    void addGroundCover(std::vector<Vertex> &out) const;
+
+    static float trail(float x, float z)
     {
-        const float runCycle = time * animal.speed * (animal.kind == 2 ? 11.0f : 7.5f) + animal.phase;
-        const float stride = std::sin(runCycle) * (animal.kind == 2 ? 0.24f : 0.18f);
-        const float counterStride = -stride;
-        const float footLift = std::abs(std::sin(runCycle)) * (animal.kind == 2 ? 0.13f : 0.08f);
-        const float runBounce = std::abs(std::sin(runCycle)) * (animal.kind == 2 ? 0.11f : 0.035f);
-        const float bob = (std::sin(time * 1.7f + animal.phase) * 0.035f + runBounce) * animal.scale;
-        const float headBob = std::sin(time * 2.1f + animal.phase * 1.3f) * 0.05f * animal.scale;
-        const float tailWag = std::sin(time * 3.3f + animal.phase) * 0.22f;
-        const float modelYaw = animal.yaw + std::sin(time * 0.37f + animal.phase) * 3.0f;
-
-        auto tx = [&](Vec3 local) {
-            local = local * animal.scale;
-            local.y += bob;
-            return rotateY(local, modelYaw) + animal.position;
-        };
-        auto box = [&](const Vec3 &local, const Vec3 &size, const Vec3 &color) {
-            addEllipsoid(triangles, tx(local), size * animal.scale, color, modelYaw);
-        };
-        auto segment = [&](const Vec3 &a, const Vec3 &b, float thickness, const Vec3 &color) {
-            addSegmentBox(triangles, tx(a), tx(b), thickness * animal.scale, color);
-        };
-        auto line = [&](const Vec3 &a, const Vec3 &b, const Vec3 &color) {
-            addLine(lines, tx(a), tx(b), color);
-        };
-
-        if (animal.kind == 0) {
-            const Vec3 hide{0.43f, 0.25f, 0.12f};
-            const Vec3 hideDark{0.25f, 0.13f, 0.07f};
-            const Vec3 cream{0.74f, 0.60f, 0.38f};
-            box({0.0f, 0.82f, 0.0f}, {1.70f, 0.72f, 0.58f}, hide);
-            box({-0.05f, 0.56f, 0.02f}, {1.25f, 0.20f, 0.50f}, cream);
-            box({0.88f, 1.06f, -0.02f}, {0.28f, 0.72f, 0.24f}, hide);
-            box({1.12f, 1.36f + headBob, -0.02f}, {0.58f, 0.40f, 0.34f}, hide);
-            box({1.48f, 1.31f + headBob, -0.02f}, {0.28f, 0.20f, 0.24f}, hideDark);
-            box({1.10f, 1.67f + headBob, -0.18f}, {0.13f, 0.32f, 0.10f}, hide);
-            box({1.10f, 1.67f + headBob, 0.18f}, {0.13f, 0.32f, 0.10f}, hide);
-            line({1.02f, 1.66f + headBob, -0.14f}, {0.92f, 2.05f + headBob, -0.28f}, cream);
-            line({1.02f, 1.66f + headBob, 0.14f}, {0.92f, 2.05f + headBob, 0.28f}, cream);
-            line({0.95f, 1.92f + headBob, -0.24f}, {0.72f, 2.08f + headBob, -0.40f}, cream);
-            line({0.95f, 1.92f + headBob, 0.24f}, {0.72f, 2.08f + headBob, 0.40f}, cream);
-            for (float side : std::array{-1.0f, 1.0f}) {
-                segment({-0.58f, 0.80f, side * 0.18f}, {-0.68f + counterStride, 0.08f + footLift, side * 0.22f}, 0.16f, hideDark);
-                segment({0.52f, 0.80f, side * 0.18f}, {0.60f + stride, 0.08f + footLift, side * 0.22f}, 0.16f, hideDark);
-            }
-            segment({-0.95f, 0.90f, 0.0f}, {-1.22f, 0.98f + tailWag * 0.08f, 0.0f}, 0.12f, cream);
-        } else if (animal.kind == 1) {
-            const Vec3 fur{0.26f, 0.19f, 0.14f};
-            const Vec3 furDark{0.13f, 0.10f, 0.08f};
-            const Vec3 tusk{0.86f, 0.80f, 0.62f};
-            box({0.0f, 0.56f, 0.0f}, {1.72f, 0.72f, 0.72f}, fur);
-            box({0.78f, 0.62f + headBob * 0.4f, 0.0f}, {0.62f, 0.50f, 0.48f}, fur);
-            box({1.17f, 0.52f + headBob * 0.4f, 0.0f}, {0.30f, 0.22f, 0.34f}, furDark);
-            box({0.60f, 0.98f + headBob * 0.4f, -0.24f}, {0.14f, 0.22f, 0.10f}, furDark);
-            box({0.60f, 0.98f + headBob * 0.4f, 0.24f}, {0.14f, 0.22f, 0.10f}, furDark);
-            line({1.22f, 0.45f, -0.14f}, {1.42f, 0.54f, -0.28f}, tusk);
-            line({1.22f, 0.45f, 0.14f}, {1.42f, 0.54f, 0.28f}, tusk);
-            for (float side : std::array{-1.0f, 1.0f}) {
-                segment({-0.54f, 0.55f, side * 0.22f}, {-0.56f + counterStride * 0.75f, 0.04f + footLift * 0.65f, side * 0.24f}, 0.15f, furDark);
-                segment({0.46f, 0.55f, side * 0.22f}, {0.48f + stride * 0.75f, 0.04f + footLift * 0.65f, side * 0.24f}, 0.15f, furDark);
-            }
-            line({-0.92f, 0.68f, 0.0f}, {-1.12f, 0.72f + tailWag * 0.08f, 0.0f}, furDark);
-        } else {
-            const Vec3 fur{0.62f, 0.53f, 0.42f};
-            const Vec3 furDark{0.36f, 0.29f, 0.23f};
-            const Vec3 white{0.84f, 0.78f, 0.68f};
-            box({0.0f, 0.28f, 0.0f}, {1.05f, 0.44f, 0.44f}, fur);
-            box({0.48f, 0.48f + headBob, 0.0f}, {0.42f, 0.36f, 0.34f}, fur);
-            box({0.52f, 0.87f + headBob, -0.12f}, {0.12f, 0.52f, 0.08f}, fur);
-            box({0.52f, 0.87f + headBob, 0.12f}, {0.12f, 0.52f, 0.08f}, fur);
-            box({-0.58f, 0.38f, 0.0f}, {0.25f, 0.25f, 0.25f}, white);
-            for (float side : std::array{-1.0f, 1.0f}) {
-                segment({-0.24f, 0.27f, side * 0.10f}, {-0.42f + counterStride, 0.02f + footLift, side * 0.16f}, 0.10f, furDark);
-                segment({0.28f, 0.27f, side * 0.10f}, {0.44f + stride, 0.02f + footLift, side * 0.16f}, 0.10f, furDark);
-            }
-        }
+        float center = 15 + 4 * std::sin((z - 65) * .075f);
+        return clamp(1.f - (std::abs(x - center) - 1.6f) / 3.f, 0, 1);
     }
 
-    void addAnimals(std::vector<Vertex> &triangles, std::vector<Vertex> &lines) const
-    {
-        for (const Animal &animal : animals) {
-            addAnimalModel(triangles, lines, animal, worldTime);
-        }
-    }
+    void addHorizon(std::vector<Vertex> &out) const;
 
-    void addNature(std::vector<Vertex> &triangles, std::vector<Vertex> &lines) const
-    {
-        for (int i = 0; i < 520; ++i) {
-            const float x = -WorldHalfSize + deterministic01(i * 17 + 5) * WorldHalfSize * 2.0f;
-            const float z = -WorldHalfSize + deterministic01(i * 29 + 11) * WorldHalfSize * 2.0f;
-            if (std::abs(x) < 14.0f && z > 42.0f && z < 66.0f) {
-                continue;
-            }
-            const float y = terrainHeightAt(x, z) + 0.14f;
-            const float blade = 0.34f + deterministic01(i * 31 + 9) * 0.48f;
-            const float sway = (deterministic01(i * 13 + 3) - 0.5f) * 0.22f;
-            // Richer grass blade colors — more varied greens and yellowy-greens
-            const float gr = 0.15f + deterministic01(i) * 0.12f;
-            const float gg = 0.42f + deterministic01(i + 7) * 0.28f;
-            const float gb = 0.12f + deterministic01(i + 3) * 0.08f;
-            addLine(lines, {x, y, z}, {x + sway, y + blade, z + sway * 0.45f}, {gr, gg, gb});
-        }
-
-        for (int i = 0; i < 34; ++i) {
-            const float x = -130.0f + deterministic01(i * 41 + 2) * 260.0f;
-            const float z = -132.0f + deterministic01(i * 47 + 8) * 264.0f;
-            if ((std::abs(x) < 24.0f && z > 36.0f && z < 76.0f) || std::abs(z - MirrorZ) < 7.0f) {
-                continue;
-            }
-            const float y = terrainHeightAt(x, z) + 0.10f;
-            const float trunkHeight = 1.7f + deterministic01(i * 19) * 1.6f;
-            // Warmer, richer trunk brown
-            addSegmentBox(triangles, {x, y, z}, {x, y + trunkHeight, z}, 0.58f, {0.34f, 0.22f, 0.12f});
-            // Root flare — darker
-            addEllipsoid(triangles, {x, y + 0.08f, z}, {1.10f, 0.22f, 1.10f}, {0.24f, 0.15f, 0.08f});
-            // Foliage — richer, more varied greens
-            const float foliageVariation = deterministic01(i + 3) * 0.18f;
-            addEllipsoid(triangles, {x - 0.22f, y + trunkHeight + 0.72f, z}, {3.25f, 1.85f, 3.05f}, {0.08f + foliageVariation * 0.3f, 0.32f + foliageVariation, 0.10f + foliageVariation * 0.2f});
-            addEllipsoid(triangles, {x + 0.32f, y + trunkHeight + 1.60f, z - 0.18f}, {2.35f, 1.55f, 2.25f}, {0.06f, 0.26f + foliageVariation * 0.5f, 0.09f});
-        }
-
-        for (int i = 0; i < 46; ++i) {
-            const float x = -140.0f + deterministic01(i * 53 + 1) * 280.0f;
-            const float z = -140.0f + deterministic01(i * 59 + 4) * 280.0f;
-            const float y = terrainHeightAt(x, z) + 0.18f;
-            const float scale = 0.45f + deterministic01(i * 23) * 1.25f;
-            // Rocks with subtle warm/cool color variation
-            const float rockTone = deterministic01(i * 31 + 5) * 0.08f;
-            addEllipsoid(triangles, {x, y, z}, {scale * 1.4f, scale * 0.62f, scale}, {0.32f + rockTone, 0.30f + rockTone * 0.5f, 0.28f - rockTone * 0.5f}, deterministic01(i * 11) * 180.0f, 5, 10);
-        }
-    }
-
-    void addWorldGeometry(std::vector<Vertex> &triangles, std::vector<Vertex> &lines) const
+    void addWorldGeometry(std::vector<Vertex> &triangles) const
     {
         for (const WorldBox &box : worldBoxes) {
             addBox(triangles, box.center, box.size, box.color);
         }
     }
 
-    void addPlayerModel(std::vector<Vertex> &triangles, const Vec3 &pos, float yawDegrees, float pitchDegrees, float crouch, bool includeHead, bool includeWeapon) const
+    void addPlayerModel(std::vector<Vertex> &triangles, const Vec3 &pos, float yawDegrees, float crouch,
+                        bool includeHead, bool includeWeapon) const
     {
         const float stride = walking ? std::sin(walkCycle) : 0.0f;
         const float counterStride = walking ? std::sin(walkCycle + Pi) : 0.0f;
@@ -1368,15 +611,11 @@ private:
         const Vec3 armor{0.24f, 0.28f, 0.27f};
         const Vec3 skin{0.55f, 0.39f, 0.29f};
         const Vec3 black{0.035f, 0.040f, 0.050f};
-        const Vec3 cyan{0.055f, 0.25f, 0.26f};
 
-        box({0.0f, 1.18f - torsoDrop, -0.18f}, {0.72f, 0.54f, 0.34f}, suitMid);
-        box({0.0f, 0.89f - hipDrop, -0.14f}, {0.56f, 0.38f, 0.30f}, suitMid);
-        box({0.0f, 1.43f - torsoDrop, -0.20f}, {0.92f, 0.18f, 0.30f}, suitLight);
-        box({0.0f, 1.30f - torsoDrop, -0.45f}, {0.18f, 0.12f, 0.05f}, cyan);
+        models.append(triangles, "jacket", tx({0, 1.18f - torsoDrop, -.18f}), 1, modelYaw);
+        box({0.0f, .89f - hipDrop, -.14f}, {.54f, .34f, .30f}, suitMid);
 
         const float aimLift = scopeAmount * scopeAmount * (3.0f - scopeAmount * 2.0f);
-        const Vec3 weaponAimOffset{0.0f, 0.34f - crouch * 0.10f, 0.34f};
 
         const Vec3 leftHip{-0.22f, 0.66f - hipDrop, -0.10f};
         const Vec3 rightHip{0.22f, 0.66f - hipDrop, -0.10f};
@@ -1417,46 +656,15 @@ private:
         box(rightHand, {0.18f, 0.15f, 0.20f}, skin);
 
         if (includeHead) {
-            segment({0.0f, 1.46f - headDrop, -0.18f}, {0.0f, 1.57f - headDrop, -0.19f}, 0.20f, skin * 0.78f);
-            box({0.0f, 1.75f - headDrop, -0.20f}, {0.37f, 0.46f, 0.35f}, skin);
-            box({0.0f, 1.96f - headDrop, -0.20f}, {0.40f, 0.15f, 0.36f}, black);
-            const Vec3 eyeColor{0.025f, 0.030f, 0.026f};
-            addEllipsoid(triangles, tx({-0.075f, 1.80f - headDrop, -0.372f}), {0.050f, 0.032f, 0.022f}, eyeColor, modelYaw, 4, 8);
-            addEllipsoid(triangles, tx({0.075f, 1.80f - headDrop, -0.372f}), {0.050f, 0.032f, 0.022f}, eyeColor, modelYaw, 4, 8);
-            addEllipsoid(triangles, tx({0.0f, 1.72f - headDrop, -0.387f}), {0.055f, 0.085f, 0.045f}, skin * 0.86f, modelYaw, 4, 8);
-            addEllipsoid(triangles, tx({0.0f, 1.635f - headDrop, -0.374f}), {0.105f, 0.025f, 0.018f}, {0.20f, 0.075f, 0.055f}, modelYaw, 3, 8);
+            models.append(triangles, "helmet", tx({0, 1.69f - headDrop, -.18f}), 1, modelYaw);
         }
 
         if (includeWeapon) {
-            const Vec3 gunDark{0.055f, 0.065f, 0.075f};
-            const Vec3 gunBody{0.13f, 0.16f, 0.18f};
-            const Vec3 gunMetal{0.34f, 0.38f, 0.40f};
-            const float pitchPush = -pitchDegrees * 0.004f;
-            const Vec3 scopedWeaponOffset = weaponAimOffset * aimLift;
-            auto gunPart = [&](const Vec3 &local, const Vec3 &size, const Vec3 &color) {
-                addTransformedBox(triangles, tx(local), size, color, modelYaw);
-            };
-            gunPart(Vec3{0.0f, 1.04f + pitchPush, -0.72f} + scopedWeaponOffset, {0.42f, 0.28f, 0.58f}, gunBody);
-            segment(Vec3{0.0f, 1.03f + pitchPush, -0.88f} + scopedWeaponOffset,
-                    Vec3{0.0f, 1.03f + pitchPush, -1.54f} + scopedWeaponOffset, 0.18f, gunDark);
-            gunPart(Vec3{0.0f, 1.19f + pitchPush, -0.90f} + scopedWeaponOffset, {0.28f, 0.08f, 0.55f}, gunMetal);
-            gunPart(Vec3{0.0f, 1.27f + pitchPush, -0.76f} + scopedWeaponOffset, {0.10f, 0.18f, 0.09f}, gunDark);
-            gunPart(Vec3{0.0f, 1.27f + pitchPush, -1.04f} + scopedWeaponOffset, {0.10f, 0.18f, 0.09f}, gunDark);
-            segment(Vec3{0.0f, 1.36f + pitchPush, -0.68f} + scopedWeaponOffset,
-                    Vec3{0.0f, 1.36f + pitchPush, -1.13f} + scopedWeaponOffset, 0.20f, gunDark);
-            addEllipsoid(triangles, tx(Vec3{0.0f, 1.36f + pitchPush, -0.66f} + scopedWeaponOffset),
-                         {0.25f, 0.25f, 0.16f}, gunMetal, modelYaw, 5, 12);
-            addEllipsoid(triangles, tx(Vec3{0.0f, 1.36f + pitchPush, -1.15f} + scopedWeaponOffset),
-                         {0.25f, 0.25f, 0.17f}, gunMetal, modelYaw, 5, 12);
-            addEllipsoid(triangles, tx(Vec3{0.0f, 1.36f + pitchPush, -1.245f} + scopedWeaponOffset),
-                         {0.17f, 0.17f, 0.035f}, cyan, modelYaw, 4, 12);
-            gunPart(Vec3{0.0f, 0.83f + pitchPush, -0.56f} + scopedWeaponOffset, {0.20f, 0.44f, 0.18f}, gunDark);
-            addEllipsoid(triangles, tx(Vec3{0.0f, 1.03f + pitchPush, -1.60f} + scopedWeaponOffset),
-                         {0.27f, 0.23f, 0.24f}, gunMetal, modelYaw, 5, 10);
-            addEllipsoid(triangles, tx(Vec3{0.0f, 1.03f + pitchPush, -1.72f} + scopedWeaponOffset),
-                         {0.17f, 0.17f, 0.10f}, shotFlash > 0.0f ? Vec3{1.0f, 0.70f, 0.16f} : Vec3{0.055f, 0.050f, 0.045f}, modelYaw, 5, 10);
+            models.append(triangles, "caster", tx({.08f, 1.02f - torsoDrop * .6f, -.72f}), 1, modelYaw);
         }
     }
+
+    void addViewInstrument(std::vector<Vertex> &triangles) const;
 
     void addMirror(std::vector<Vertex> &triangles, std::vector<Vertex> &lines) const
     {
@@ -1481,13 +689,9 @@ private:
 
     void addFlyingBullets(std::vector<Vertex> &triangles, std::vector<Vertex> &lines) const
     {
-        for (const FlyingBullet &bullet : flyingBullets) {
-            const Vec3 direction = (bullet.target - bullet.start).normalized();
-            const float visibleTravel = std::min(bullet.traveled, bullet.distance);
-            const Vec3 p = bullet.start + direction * visibleTravel;
-            const Vec3 trailStart = bullet.start + direction * std::max(0.0f, visibleTravel - 2.8f);
-            addLine(lines, trailStart, p, {1.0f, 0.76f, 0.20f});
-            addBox(triangles, p, {0.11f, 0.11f, 0.11f}, {1.0f, 0.92f, 0.34f});
+        for (const auto &bolt : flyingBullets) {
+            addLine(lines, bolt.previous, bolt.position, {1.f, .6f, .19f});
+            addEllipsoid(triangles, bolt.position, {.08f, .08f, .08f}, {1.f, .8f, .24f}, 0, 3, 6);
         }
     }
 
@@ -1513,66 +717,12 @@ private:
         }
     }
 
-    static void addBasisBox(std::vector<Vertex> &triangles, const Vec3 &center, const Vec3 &xAxis, const Vec3 &yAxis, const Vec3 &zAxis, const Vec3 &size, const Vec3 &color)
-    {
-        const Vec3 hx = xAxis * (size.x * 0.5f);
-        const Vec3 hy = yAxis * (size.y * 0.5f);
-        const Vec3 hz = zAxis * (size.z * 0.5f);
-        const std::array<Vec3, 8> p = {{
-            center - hx - hy - hz,
-            center + hx - hy - hz,
-            center + hx + hy - hz,
-            center - hx + hy - hz,
-            center - hx - hy + hz,
-            center + hx - hy + hz,
-            center + hx + hy + hz,
-            center - hx + hy + hz,
-        }};
-        auto quadN = [&](int a, int b, int c, int d, const Vec3 &normal) {
-            addVertex(triangles, p[a], color, normal);
-            addVertex(triangles, p[b], color, normal);
-            addVertex(triangles, p[c], color, normal);
-            addVertex(triangles, p[a], color, normal);
-            addVertex(triangles, p[c], color, normal);
-            addVertex(triangles, p[d], color, normal);
-        };
-        quadN(4, 5, 6, 7, zAxis);      // +Z face
-        quadN(1, 0, 3, 2, -zAxis);     // -Z face
-        quadN(3, 7, 6, 2, yAxis);      // +Y face
-        quadN(0, 1, 5, 4, -yAxis);     // -Y face
-        quadN(0, 4, 7, 3, -xAxis);     // -X face
-        quadN(5, 1, 2, 6, xAxis);      // +X face
-    }
-
-    static void addAnimalImpact(std::vector<Vertex> &triangles, const Vec3 &position, const Vec3 &normal, float glow)
-    {
-        const Vec3 surfaceNormal = normal.normalized();
-        Vec3 tangent = cross(surfaceNormal, {0.0f, 1.0f, 0.0f});
-        if (tangent.lengthSquared() < 0.01f) {
-            tangent = cross(surfaceNormal, {1.0f, 0.0f, 0.0f});
-        }
-        tangent = tangent.normalized();
-        const Vec3 bitangent = cross(surfaceNormal, tangent).normalized();
-        const Vec3 darkBlood{0.18f + glow * 0.22f, 0.015f, 0.01f};
-        const Vec3 freshBlood{0.42f + glow * 0.35f, 0.025f + glow * 0.04f, 0.015f};
-        addDecalDisc(triangles, position, surfaceNormal, 0.13f, darkBlood, 18);
-        addDecalDisc(triangles, position + tangent * 0.055f + bitangent * 0.018f, surfaceNormal, 0.055f, freshBlood, 14);
-        addDecalDisc(triangles, position - tangent * 0.072f - bitangent * 0.028f, surfaceNormal, 0.036f, darkBlood * 0.72f, 12);
-    }
-
     void addBulletMarks(std::vector<Vertex> &triangles) const
     {
         for (const BulletMark &mark : bulletMarks) {
             const float glow = clamp(1.0f - mark.age * 2.2f, 0.0f, 1.0f);
-            Vec3 position = mark.position;
-            Vec3 normal = mark.normal;
-            if (mark.animalIndex >= 0 && mark.animalIndex < static_cast<int>(animals.size())) {
-                const Animal &animal = animals[static_cast<size_t>(mark.animalIndex)];
-                position = animal.position + rotateY(mark.animalLocalPosition, animal.yaw);
-                normal = rotateY(mark.animalLocalNormal, animal.yaw).normalized();
-                addAnimalImpact(triangles, position, normal, glow);
-                continue;
-            }
+            Vec3 position = physics.transformPoint(mark.body, mark.position);
+            Vec3 normal = physics.transformNormal(mark.body, mark.normal);
             const Vec3 hotCore{0.10f + glow * 0.78f, 0.028f + glow * 0.16f, 0.012f};
             addDecalDisc(triangles, position, normal, 0.115f, {0.055f, 0.045f, 0.035f}, 20);
             addDecalDisc(triangles, position + normal * 0.006f, normal, 0.052f, hotCore, 16);

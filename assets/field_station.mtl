@@ -1,0 +1,48 @@
+newmtl cedar
+Kd 0.2932 0.0915 0.0329
+newmtl endgrain
+Kd 0.5295 0.2310 0.0781
+newmtl timber
+Kd 0.0802 0.0342 0.0179
+newmtl shadow
+Kd 0.0254 0.0199 0.0179
+newmtl zinc
+Kd 0.0600 0.1390 0.1420
+newmtl seam
+Kd 0.1361 0.2508 0.2428
+newmtl paint
+Kd 0.4995 0.0600 0.0210
+newmtl linen
+Kd 0.7593 0.5860 0.3066
+newmtl amber
+Kd 0.8994 0.3736 0.0356
+newmtl iron
+Kd 0.0356 0.0546 0.0619
+newmtl pine
+Kd 0.0127 0.0718 0.0528
+newmtl needles
+Kd 0.0278 0.1247 0.0869
+newmtl tips
+Kd 0.0619 0.1768 0.1062
+newmtl slate
+Kd 0.1604 0.1940 0.2084
+newmtl granite
+Kd 0.2888 0.2845 0.2590
+newmtl lichen
+Kd 0.2549 0.2845 0.1768
+newmtl hide
+Kd 0.3787 0.1193 0.0370
+newmtl chest
+Kd 0.6592 0.3736 0.1636
+newmtl hoof
+Kd 0.0564 0.0399 0.0265
+newmtl boar
+Kd 0.1361 0.0846 0.0600
+newmtl bristle
+Kd 0.0638 0.0461 0.0356
+newmtl hare
+Kd 0.4259 0.2932 0.1768
+newmtl eye
+Kd 0.0111 0.0097 0.0084
+newmtl ear
+Kd 0.5295 0.2508 0.1669

@@ -2,6 +2,8 @@
 
 #include "game.hpp"
 #include "shaders.hpp"
+#include "shadow_map.hpp"
+#include "scenery.hpp"
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
@@ -35,9 +37,9 @@ enum class StencilMode {
 // Must match the push_constant layout in both shaders
 struct PushConstantData {
     Mat4 mvp;                                      // 64 bytes
-    float cameraPosX, cameraPosY, cameraPosZ, pad0; // 16 bytes (vec4)
+    float cameraPosX, cameraPosY, cameraPosZ, encodeGamma; // 16 bytes (vec4)
     float fogR, fogG, fogB, worldTime;              // 16 bytes (vec4)
-    float reflectionClipZ, reflectionClipSide, reflectionClipEnabled, pad1; // 16 bytes (vec4)
+    float reflectionClipZ, reflectionClipSide, reflectionClipEnabled, shadowTransform; // 16 bytes (vec4)
 };                                                  // Total: 112 bytes
 static_assert(sizeof(PushConstantData) == 112, "PushConstantData must be 112 bytes");
 
@@ -97,7 +99,7 @@ public:
             }
 
             const auto now = std::chrono::steady_clock::now();
-            const float dt = std::min(0.05f, std::chrono::duration<float>(now - previous).count());
+            const float dt = std::chrono::duration<float>(now - previous).count();
             previous = now;
             game.update(dt);
             game.setRelativeMouseMode(window);
@@ -127,8 +129,12 @@ private:
     std::vector<VkFramebuffer> framebuffers;
     VkRenderPass renderPass = VK_NULL_HANDLE;
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
+    ShadowMap shadows;
+    VkPipeline sunPipeline{};
+    VkShaderModule worldVertex{}, worldFragment{};
     VkPipeline trianglePipeline = VK_NULL_HANDLE;
     VkPipeline linePipeline = VK_NULL_HANDLE;
+    VkPipeline hudTriangles{}, hudLines{};
     VkPipeline mirrorMaskPipeline = VK_NULL_HANDLE;
     VkPipeline mirrorDepthClearPipeline = VK_NULL_HANDLE;
     VkPipeline reflectedTrianglePipeline = VK_NULL_HANDLE;
@@ -144,9 +150,15 @@ private:
     size_t currentFrame = 0;
     bool framebufferResized = false;
 
-    VkBuffer vertexBuffer = VK_NULL_HANDLE;
-    VkDeviceMemory vertexMemory = VK_NULL_HANDLE;
-    size_t vertexBufferCapacity = 0;
+    struct VertexStream {
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        size_t capacity = 0;
+    };
+    std::array<VertexStream, MaxFramesInFlight> dynamicStreams{};
+    VertexStream sceneryStream;
+    std::vector<SceneryBatch> sceneryBatches;
+    Bounds mirrorBounds;
 
     Game game;
     std::vector<Vertex> triangles;
@@ -164,7 +176,7 @@ private:
 
     void initWindow()
     {
-        if (!SDL_Init(SDL_INIT_VIDEO)) {
+        if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
             throw std::runtime_error(std::string("SDL_Init failed: ") + SDL_GetError());
         }
         window = SDL_CreateWindow("Wildlands — Vulkan World Shooter", 1280, 720, SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
@@ -173,24 +185,7 @@ private:
         }
     }
 
-    void initVulkan()
-    {
-        createInstance();
-        if (!SDL_Vulkan_CreateSurface(window, instance, nullptr, &surface)) {
-            throw std::runtime_error(std::string("SDL_Vulkan_CreateSurface failed: ") + SDL_GetError());
-        }
-        pickPhysicalDevice();
-        createLogicalDevice();
-        createSwapchain();
-        createImageViews();
-        createRenderPass();
-        createPipelines();
-        createDepthResources();
-        createFramebuffers();
-        createCommandPool();
-        createCommandBuffers();
-        createSyncObjects();
-    }
+    void initVulkan();
 
     void createInstance()
     {
@@ -389,15 +384,27 @@ private:
             createInfo.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
         }
         createInfo.preTransform = capabilities.currentTransform;
-        createInfo.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+        for (auto alpha : {VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
+                           VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR, VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR}) {
+            if (capabilities.supportedCompositeAlpha & alpha) {
+                createInfo.compositeAlpha = alpha;
+                break;
+            }
+        }
         createInfo.presentMode = presentMode;
         createInfo.clipped = VK_TRUE;
-        if (vkCreateSwapchainKHR(device, &createInfo, nullptr, &swapchain) != VK_SUCCESS) {
-            throw std::runtime_error("vkCreateSwapchainKHR failed");
+        VkResult created = vkCreateSwapchainKHR(device, &createInfo, nullptr, &swapchain);
+        if (created != VK_SUCCESS) {
+            throw std::runtime_error("vkCreateSwapchainKHR failed (" + std::to_string(created) + ")");
         }
         vkGetSwapchainImagesKHR(device, swapchain, &imageCount, nullptr);
         swapchainImages.resize(imageCount);
         vkGetSwapchainImagesKHR(device, swapchain, &imageCount, swapchainImages.data());
+        renderFinishedSemaphores.resize(imageCount);
+        VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+        for (auto &finished : renderFinishedSemaphores)
+            if (vkCreateSemaphore(device, &semaphore, nullptr, &finished) != VK_SUCCESS)
+                throw std::runtime_error("Could not create presentation semaphore");
         swapchainImageFormat = surfaceFormat.format;
         swapchainExtent = extent;
     }
@@ -464,6 +471,15 @@ private:
         createInfo.pAttachments = attachments.data();
         createInfo.subpassCount = 1;
         createInfo.pSubpasses = &subpass;
+        VkSubpassDependency sync{};
+        sync.srcSubpass = VK_SUBPASS_EXTERNAL;
+        sync.dstSubpass = 0;
+        sync.srcStageMask = sync.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        sync.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        sync.dstAccessMask = sync.srcAccessMask | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+        createInfo.dependencyCount = 1;
+        createInfo.pDependencies = &sync;
         if (vkCreateRenderPass(device, &createInfo, nullptr, &renderPass) != VK_SUCCESS) {
             throw std::runtime_error("vkCreateRenderPass failed");
         }
@@ -482,22 +498,19 @@ private:
         return module;
     }
 
-    VkPipeline createPipeline(VkPrimitiveTopology topology, bool depthTest, bool depthWrite, bool colorWrite, StencilMode stencilMode, VkCompareOp depthCompareOp = VK_COMPARE_OP_LESS)
+    VkPipeline createPipeline(VkPrimitiveTopology topology, bool depthTest, bool depthWrite, bool colorWrite,
+                              StencilMode stencilMode, VkCompareOp depthCompareOp = VK_COMPARE_OP_LESS,
+                              bool sunPass = false)
     {
-        const auto vertCode = compileShader(VertexShader, shaderc_vertex_shader, "world.vert");
-        const auto fragCode = compileShader(FragmentShader, shaderc_fragment_shader, "world.frag");
-        VkShaderModule vertModule = createShaderModule(vertCode);
-        VkShaderModule fragModule = createShaderModule(fragCode);
-
         VkPipelineShaderStageCreateInfo vertStage{};
         vertStage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         vertStage.stage = VK_SHADER_STAGE_VERTEX_BIT;
-        vertStage.module = vertModule;
+        vertStage.module = worldVertex;
         vertStage.pName = "main";
         VkPipelineShaderStageCreateInfo fragStage{};
         fragStage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         fragStage.stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-        fragStage.module = fragModule;
+        fragStage.module = worldFragment;
         fragStage.pName = "main";
         VkPipelineShaderStageCreateInfo stages[] = {vertStage, fragStage};
 
@@ -574,12 +587,12 @@ private:
             : 0;
         VkPipelineColorBlendStateCreateInfo blend{};
         blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
-        blend.attachmentCount = 1;
+        blend.attachmentCount = sunPass ? 0 : 1;
         blend.pAttachments = &colorBlend;
 
         VkGraphicsPipelineCreateInfo createInfo{};
         createInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
-        createInfo.stageCount = 2;
+        createInfo.stageCount = sunPass ? 1 : 2;
         createInfo.pStages = stages;
         createInfo.pVertexInputState = &vertexInput;
         createInfo.pInputAssemblyState = &assembly;
@@ -590,39 +603,16 @@ private:
         createInfo.pColorBlendState = &blend;
         createInfo.pDynamicState = &dynamicState;
         createInfo.layout = pipelineLayout;
-        createInfo.renderPass = renderPass;
+        createInfo.renderPass = sunPass ? shadows.pass : renderPass;
         createInfo.subpass = 0;
         VkPipeline pipeline;
         if (vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &createInfo, nullptr, &pipeline) != VK_SUCCESS) {
             throw std::runtime_error("vkCreateGraphicsPipelines failed");
         }
-        vkDestroyShaderModule(device, fragModule, nullptr);
-        vkDestroyShaderModule(device, vertModule, nullptr);
         return pipeline;
     }
 
-    void createPipelines()
-    {
-        VkPushConstantRange pushRange{};
-        pushRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-        pushRange.offset = 0;
-        pushRange.size = sizeof(PushConstantData);
-        VkPipelineLayoutCreateInfo layoutInfo{};
-        layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-        layoutInfo.pushConstantRangeCount = 1;
-        layoutInfo.pPushConstantRanges = &pushRange;
-        if (vkCreatePipelineLayout(device, &layoutInfo, nullptr, &pipelineLayout) != VK_SUCCESS) {
-            throw std::runtime_error("vkCreatePipelineLayout failed");
-        }
-        trianglePipeline = createPipeline(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, true, true, true, StencilMode::Off);
-        linePipeline = createPipeline(VK_PRIMITIVE_TOPOLOGY_LINE_LIST, true, true, true, StencilMode::Off);
-        mirrorMaskPipeline = createPipeline(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, true, false, false, StencilMode::WriteMirror);
-        // Depth-clear pipeline: writes far-plane depth in the stencil-masked mirror region
-        mirrorDepthClearPipeline = createPipeline(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, true, true, false, StencilMode::TestMirror, VK_COMPARE_OP_ALWAYS);
-        // Reflected pipelines now have depth test+write so occluded faces are properly hidden
-        reflectedTrianglePipeline = createPipeline(VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, true, true, true, StencilMode::TestMirror);
-        reflectedLinePipeline = createPipeline(VK_PRIMITIVE_TOPOLOGY_LINE_LIST, true, true, true, StencilMode::TestMirror);
-    }
+    void createPipelines();
 
     void createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags properties, VkBuffer &buffer, VkDeviceMemory &memory)
     {
@@ -646,50 +636,23 @@ private:
         vkBindBufferMemory(device, buffer, memory, 0);
     }
 
-    void ensureVertexBuffer(size_t vertexCount)
+    void destroyStream(VertexStream &stream)
     {
-        if (vertexCount <= vertexBufferCapacity) {
-            return;
-        }
-        vkDeviceWaitIdle(device);
-        if (vertexBuffer) {
-            vkDestroyBuffer(device, vertexBuffer, nullptr);
-            vkFreeMemory(device, vertexMemory, nullptr);
-        }
-        vertexBufferCapacity = std::max(vertexCount, vertexBufferCapacity * 2 + 8192);
-        createBuffer(sizeof(Vertex) * vertexBufferCapacity, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                     vertexBuffer, vertexMemory);
+        if (stream.buffer)
+            vkDestroyBuffer(device, stream.buffer, nullptr);
+        if (stream.memory)
+            vkFreeMemory(device, stream.memory, nullptr);
+        stream = {};
     }
+
+    void createDepthImage(VkFormat format, VkExtent2D extent, VkImageUsageFlags extraUsage, VkImageAspectFlags aspect,
+                          VkImage &image, VkDeviceMemory &memory, VkImageView &view);
 
     void createDepthResources()
     {
-        VkImageCreateInfo imageInfo{};
-        imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-        imageInfo.imageType = VK_IMAGE_TYPE_2D;
-        imageInfo.extent = {swapchainExtent.width, swapchainExtent.height, 1};
-        imageInfo.mipLevels = 1;
-        imageInfo.arrayLayers = 1;
-        imageInfo.format = depthStencilFormat();
-        imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
-        imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        imageInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
-        imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
-        imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        if (vkCreateImage(device, &imageInfo, nullptr, &depthImage) != VK_SUCCESS) {
-            throw std::runtime_error("vkCreateImage failed");
-        }
-        VkMemoryRequirements requirements;
-        vkGetImageMemoryRequirements(device, depthImage, &requirements);
-        VkMemoryAllocateInfo allocInfo{};
-        allocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        allocInfo.allocationSize = requirements.size;
-        allocInfo.memoryTypeIndex = findMemoryType(physicalDevice, requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (vkAllocateMemory(device, &allocInfo, nullptr, &depthMemory) != VK_SUCCESS) {
-            throw std::runtime_error("vkAllocateMemory depth failed");
-        }
-        vkBindImageMemory(device, depthImage, depthMemory, 0);
-        depthImageView = createImageView(depthImage, depthStencilFormat(), VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
+        createDepthImage(depthStencilFormat(), swapchainExtent, 0,
+                         VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, depthImage, depthMemory,
+                         depthImageView);
     }
 
     void createFramebuffers()
@@ -739,291 +702,26 @@ private:
     void createSyncObjects()
     {
         imageAvailableSemaphores.resize(MaxFramesInFlight);
-        renderFinishedSemaphores.resize(MaxFramesInFlight);
         inFlightFences.resize(MaxFramesInFlight);
         VkSemaphoreCreateInfo semaphoreInfo{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
         VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
         fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
         for (int i = 0; i < MaxFramesInFlight; ++i) {
             if (vkCreateSemaphore(device, &semaphoreInfo, nullptr, &imageAvailableSemaphores[i]) != VK_SUCCESS ||
-                vkCreateSemaphore(device, &semaphoreInfo, nullptr, &renderFinishedSemaphores[i]) != VK_SUCCESS ||
                 vkCreateFence(device, &fenceInfo, nullptr, &inFlightFences[i]) != VK_SUCCESS) {
                 throw std::runtime_error("Failed to create sync objects");
             }
         }
     }
 
-    void recordCommandBuffer(VkCommandBuffer commandBuffer,
-                             uint32_t imageIndex,
-                             uint32_t triCount,
-                             uint32_t lineCount,
-                             uint32_t reflectionTriCount,
-                             uint32_t reflectionLineCount,
-                             uint32_t mirrorMaskTriCount,
-                             uint32_t depthClearTriCount,
-                             uint32_t mirrorTriCount,
-                             uint32_t mirrorLineCount,
-                             uint32_t overlayTriCount,
-                             uint32_t overlayLineCount,
-                             VkRect2D mirrorScissor)
-    {
-        VkCommandBufferBeginInfo beginInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-        vkBeginCommandBuffer(commandBuffer, &beginInfo);
+    void recordCommandBuffer(VkCommandBuffer commandBuffer, uint32_t imageIndex, uint32_t triCount, uint32_t lineCount,
+                             uint32_t reflectionTriCount, uint32_t reflectionLineCount, uint32_t mirrorMaskTriCount,
+                             uint32_t depthClearTriCount, uint32_t mirrorTriCount, uint32_t mirrorLineCount,
+                             uint32_t overlayTriCount, uint32_t overlayLineCount, VkRect2D mirrorScissor);
 
-        // Sky/fog color — used for both clear and fog blending
-        const float fogR = 0.56f, fogG = 0.70f, fogB = 0.81f;
+    void uploadVertices(VertexStream &stream, const std::vector<Vertex> &all);
 
-        std::array<VkClearValue, 2> clearValues{};
-        clearValues[0].color = {{fogR, fogG, fogB, 1.0f}};
-        clearValues[1].depthStencil = {1.0f, 0};
-        VkRenderPassBeginInfo renderInfo{};
-        renderInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-        renderInfo.renderPass = renderPass;
-        renderInfo.framebuffer = framebuffers[imageIndex];
-        renderInfo.renderArea.offset = {0, 0};
-        renderInfo.renderArea.extent = swapchainExtent;
-        renderInfo.clearValueCount = static_cast<uint32_t>(clearValues.size());
-        renderInfo.pClearValues = clearValues.data();
-        vkCmdBeginRenderPass(commandBuffer, &renderInfo, VK_SUBPASS_CONTENTS_INLINE);
-
-        VkBuffer buffers[] = {vertexBuffer};
-        VkDeviceSize offsets[] = {0};
-        vkCmdBindVertexBuffers(commandBuffer, 0, 1, buffers, offsets);
-
-        VkViewport fullViewport{0.0f, 0.0f, float(swapchainExtent.width), float(swapchainExtent.height), 0.0f, 1.0f};
-        VkRect2D fullScissor{{0, 0}, swapchainExtent};
-        vkCmdSetViewport(commandBuffer, 0, 1, &fullViewport);
-        vkCmdSetScissor(commandBuffer, 0, 1, &fullScissor);
-
-        const float aspect = float(swapchainExtent.width) / float(std::max(1u, swapchainExtent.height));
-        const Vec3 camPos = game.cameraPosition();
-        const float wTime = game.getWorldTime();
-        const VkShaderStageFlags allStages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-
-        // Helper to build push constant data
-        auto makePushData = [&](const Mat4 &mvp, const Vec3 &pushCameraPos, bool reflectionClip) -> PushConstantData {
-            PushConstantData pc{};
-            pc.mvp = mvp;
-            pc.cameraPosX = pushCameraPos.x;
-            pc.cameraPosY = pushCameraPos.y;
-            pc.cameraPosZ = pushCameraPos.z;
-            pc.pad0 = 0.0f;
-            pc.fogR = fogR;
-            pc.fogG = fogG;
-            pc.fogB = fogB;
-            pc.worldTime = wTime;
-            pc.reflectionClipZ = MirrorFaceZ;
-            pc.reflectionClipSide = game.reflectionClipSide();
-            pc.reflectionClipEnabled = reflectionClip ? 1.0f : 0.0f;
-            pc.pad1 = 0.0f;
-            return pc;
-        };
-
-        Mat4 worldMvp = game.viewProjection(aspect);
-        Mat4 reflectionMvp = worldMvp;
-        Mat4 overlayMvp = Mat4::identity();
-
-        PushConstantData worldPC = makePushData(worldMvp, camPos, false);
-        PushConstantData reflectionPC = makePushData(reflectionMvp, camPos, true);
-        PushConstantData overlayPC = makePushData(overlayMvp, camPos, false);
-
-        uint32_t first = 0;
-        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, trianglePipeline);
-        vkCmdPushConstants(commandBuffer, pipelineLayout, allStages, 0, sizeof(PushConstantData), &worldPC);
-        if (triCount > 0) {
-            vkCmdDraw(commandBuffer, triCount, 1, first, 0);
-        }
-        first += triCount;
-
-        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, linePipeline);
-        vkCmdPushConstants(commandBuffer, pipelineLayout, allStages, 0, sizeof(PushConstantData), &worldPC);
-        if (lineCount > 0) {
-            vkCmdDraw(commandBuffer, lineCount, 1, first, 0);
-        }
-        first += lineCount;
-
-        vkCmdSetScissor(commandBuffer, 0, 1, &mirrorScissor);
-
-        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, mirrorMaskPipeline);
-        vkCmdPushConstants(commandBuffer, pipelineLayout, allStages, 0, sizeof(PushConstantData), &worldPC);
-        if (mirrorMaskTriCount > 0) {
-            vkCmdDraw(commandBuffer, mirrorMaskTriCount, 1, first, 0);
-        }
-        first += mirrorMaskTriCount;
-
-        // Clear the depth buffer in the mirror stencil region to far-plane (z≈1.0)
-        // using a fullscreen clip-space quad with identity MVP.
-        // This ensures reflected geometry (using reflected MVP) depth-tests against itself,
-        // not against stale world-scene depth values.
-        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, mirrorDepthClearPipeline);
-        vkCmdPushConstants(commandBuffer, pipelineLayout, allStages, 0, sizeof(PushConstantData), &overlayPC);
-        if (depthClearTriCount > 0) {
-            vkCmdDraw(commandBuffer, depthClearTriCount, 1, first, 0);
-        }
-        first += depthClearTriCount;
-
-        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, reflectedTrianglePipeline);
-        vkCmdPushConstants(commandBuffer, pipelineLayout, allStages, 0, sizeof(PushConstantData), &reflectionPC);
-        if (reflectionTriCount > 0) {
-            vkCmdDraw(commandBuffer, reflectionTriCount, 1, first, 0);
-        }
-        first += reflectionTriCount;
-
-        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, reflectedLinePipeline);
-        vkCmdPushConstants(commandBuffer, pipelineLayout, allStages, 0, sizeof(PushConstantData), &reflectionPC);
-        if (reflectionLineCount > 0) {
-            vkCmdDraw(commandBuffer, reflectionLineCount, 1, first, 0);
-        }
-        first += reflectionLineCount;
-
-        vkCmdSetScissor(commandBuffer, 0, 1, &fullScissor);
-
-        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, trianglePipeline);
-        vkCmdPushConstants(commandBuffer, pipelineLayout, allStages, 0, sizeof(PushConstantData), &worldPC);
-        if (mirrorTriCount > 0) {
-            vkCmdDraw(commandBuffer, mirrorTriCount, 1, first, 0);
-        }
-        first += mirrorTriCount;
-
-        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, linePipeline);
-        vkCmdPushConstants(commandBuffer, pipelineLayout, allStages, 0, sizeof(PushConstantData), &worldPC);
-        if (mirrorLineCount > 0) {
-            vkCmdDraw(commandBuffer, mirrorLineCount, 1, first, 0);
-        }
-        first += mirrorLineCount;
-
-        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, trianglePipeline);
-        vkCmdPushConstants(commandBuffer, pipelineLayout, allStages, 0, sizeof(PushConstantData), &overlayPC);
-        if (overlayTriCount > 0) {
-            vkCmdDraw(commandBuffer, overlayTriCount, 1, first, 0);
-        }
-        first += overlayTriCount;
-
-        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, linePipeline);
-        vkCmdPushConstants(commandBuffer, pipelineLayout, allStages, 0, sizeof(PushConstantData), &overlayPC);
-        if (overlayLineCount > 0) {
-            vkCmdDraw(commandBuffer, overlayLineCount, 1, first, 0);
-        }
-
-        vkCmdEndRenderPass(commandBuffer);
-        if (vkEndCommandBuffer(commandBuffer) != VK_SUCCESS) {
-            throw std::runtime_error("vkEndCommandBuffer failed");
-        }
-    }
-
-    void uploadVertices(const std::vector<Vertex> &all)
-    {
-        ensureVertexBuffer(all.size());
-        void *data = nullptr;
-        vkMapMemory(device, vertexMemory, 0, sizeof(Vertex) * all.size(), 0, &data);
-        std::memcpy(data, all.data(), sizeof(Vertex) * all.size());
-        vkUnmapMemory(device, vertexMemory);
-    }
-
-    void drawFrame()
-    {
-        vkWaitForFences(device, 1, &inFlightFences[currentFrame], VK_TRUE, UINT64_MAX);
-        uint32_t imageIndex = 0;
-        VkResult result = vkAcquireNextImageKHR(device, swapchain, UINT64_MAX, imageAvailableSemaphores[currentFrame], VK_NULL_HANDLE, &imageIndex);
-        if (result == VK_ERROR_OUT_OF_DATE_KHR) {
-            recreateSwapchain();
-            return;
-        }
-        if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
-            throw std::runtime_error("vkAcquireNextImageKHR failed");
-        }
-
-        const float aspect = float(swapchainExtent.width) / float(std::max(1u, swapchainExtent.height));
-        game.buildWorldMeshes(triangles, lines);
-        // Always build the reflected scene and let the mirror stencil define exact
-        // visibility. A corner-projected CPU scissor is not conservative when the
-        // mirror crosses the near plane, so it could drop the player at oblique or
-        // close viewing angles even though the mirror was still on screen.
-        VkRect2D mirrorScissor{{0, 0}, swapchainExtent};
-        game.buildReflectionMeshes(reflectionTriangles, reflectionLines);
-        game.buildMirrorMask(mirrorMaskTriangles);
-        game.buildMirrorMeshes(mirrorTriangles, mirrorLines);
-        game.buildOverlay(overlayTriangles, overlayLines, aspect);
-
-        depthClearTriangles.clear();
-        if (!mirrorMaskTriangles.empty()) {
-            // Fullscreen clip-space quad at z=0.9999 for clearing depth in the mirror stencil region.
-            // With the identity MVP, these clip coords map directly: x,y cover full screen, z≈1.0 = far depth.
-            const Vec3 dcCol{0.0f, 0.0f, 0.0f};
-            const Vec3 dcNrm{0.0f, 0.0f, 0.0f};
-            depthClearTriangles.push_back({{-1.0f, -1.0f, 0.9999f}, dcCol, dcNrm});
-            depthClearTriangles.push_back({{ 1.0f, -1.0f, 0.9999f}, dcCol, dcNrm});
-            depthClearTriangles.push_back({{ 1.0f,  1.0f, 0.9999f}, dcCol, dcNrm});
-            depthClearTriangles.push_back({{-1.0f, -1.0f, 0.9999f}, dcCol, dcNrm});
-            depthClearTriangles.push_back({{ 1.0f,  1.0f, 0.9999f}, dcCol, dcNrm});
-            depthClearTriangles.push_back({{-1.0f,  1.0f, 0.9999f}, dcCol, dcNrm});
-        }
-
-        frameVertices.clear();
-        frameVertices.reserve(triangles.size() + lines.size() +
-                              reflectionTriangles.size() + reflectionLines.size() +
-                              mirrorMaskTriangles.size() + depthClearTriangles.size() +
-                              mirrorTriangles.size() + mirrorLines.size() +
-                              overlayTriangles.size() + overlayLines.size());
-        frameVertices.insert(frameVertices.end(), triangles.begin(), triangles.end());
-        frameVertices.insert(frameVertices.end(), lines.begin(), lines.end());
-        frameVertices.insert(frameVertices.end(), mirrorMaskTriangles.begin(), mirrorMaskTriangles.end());
-        frameVertices.insert(frameVertices.end(), depthClearTriangles.begin(), depthClearTriangles.end());
-        frameVertices.insert(frameVertices.end(), reflectionTriangles.begin(), reflectionTriangles.end());
-        frameVertices.insert(frameVertices.end(), reflectionLines.begin(), reflectionLines.end());
-        frameVertices.insert(frameVertices.end(), mirrorTriangles.begin(), mirrorTriangles.end());
-        frameVertices.insert(frameVertices.end(), mirrorLines.begin(), mirrorLines.end());
-        frameVertices.insert(frameVertices.end(), overlayTriangles.begin(), overlayTriangles.end());
-        frameVertices.insert(frameVertices.end(), overlayLines.begin(), overlayLines.end());
-        uploadVertices(frameVertices);
-
-        vkResetFences(device, 1, &inFlightFences[currentFrame]);
-        vkResetCommandBuffer(commandBuffers[currentFrame], 0);
-        recordCommandBuffer(commandBuffers[currentFrame], imageIndex,
-                            static_cast<uint32_t>(triangles.size()),
-                            static_cast<uint32_t>(lines.size()),
-                            static_cast<uint32_t>(reflectionTriangles.size()),
-                            static_cast<uint32_t>(reflectionLines.size()),
-                            static_cast<uint32_t>(mirrorMaskTriangles.size()),
-                            static_cast<uint32_t>(depthClearTriangles.size()),
-                            static_cast<uint32_t>(mirrorTriangles.size()),
-                            static_cast<uint32_t>(mirrorLines.size()),
-                            static_cast<uint32_t>(overlayTriangles.size()),
-                            static_cast<uint32_t>(overlayLines.size()),
-                            mirrorScissor);
-
-        VkSemaphore waitSemaphores[] = {imageAvailableSemaphores[currentFrame]};
-        VkPipelineStageFlags waitStages[] = {VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT};
-        VkSemaphore signalSemaphores[] = {renderFinishedSemaphores[currentFrame]};
-        VkSubmitInfo submitInfo{};
-        submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-        submitInfo.waitSemaphoreCount = 1;
-        submitInfo.pWaitSemaphores = waitSemaphores;
-        submitInfo.pWaitDstStageMask = waitStages;
-        submitInfo.commandBufferCount = 1;
-        submitInfo.pCommandBuffers = &commandBuffers[currentFrame];
-        submitInfo.signalSemaphoreCount = 1;
-        submitInfo.pSignalSemaphores = signalSemaphores;
-        if (vkQueueSubmit(graphicsQueue, 1, &submitInfo, inFlightFences[currentFrame]) != VK_SUCCESS) {
-            throw std::runtime_error("vkQueueSubmit failed");
-        }
-
-        VkPresentInfoKHR presentInfo{};
-        presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
-        presentInfo.waitSemaphoreCount = 1;
-        presentInfo.pWaitSemaphores = signalSemaphores;
-        presentInfo.swapchainCount = 1;
-        presentInfo.pSwapchains = &swapchain;
-        presentInfo.pImageIndices = &imageIndex;
-        result = vkQueuePresentKHR(presentQueue, &presentInfo);
-        if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR || framebufferResized) {
-            framebufferResized = false;
-            recreateSwapchain();
-        } else if (result != VK_SUCCESS) {
-            throw std::runtime_error("vkQueuePresentKHR failed");
-        }
-        currentFrame = (currentFrame + 1) % MaxFramesInFlight;
-    }
+    void drawFrame();
 
     void cleanupSwapchain()
     {
@@ -1043,30 +741,9 @@ private:
         depthImageView = VK_NULL_HANDLE;
         depthImage = VK_NULL_HANDLE;
         depthMemory = VK_NULL_HANDLE;
-        if (trianglePipeline) {
-            vkDestroyPipeline(device, trianglePipeline, nullptr);
-        }
-        if (linePipeline) {
-            vkDestroyPipeline(device, linePipeline, nullptr);
-        }
-        if (mirrorMaskPipeline) {
-            vkDestroyPipeline(device, mirrorMaskPipeline, nullptr);
-        }
-        if (mirrorDepthClearPipeline) {
-            vkDestroyPipeline(device, mirrorDepthClearPipeline, nullptr);
-        }
-        if (reflectedTrianglePipeline) {
-            vkDestroyPipeline(device, reflectedTrianglePipeline, nullptr);
-        }
-        if (reflectedLinePipeline) {
-            vkDestroyPipeline(device, reflectedLinePipeline, nullptr);
-        }
-        trianglePipeline = VK_NULL_HANDLE;
-        linePipeline = VK_NULL_HANDLE;
-        mirrorMaskPipeline = VK_NULL_HANDLE;
-        mirrorDepthClearPipeline = VK_NULL_HANDLE;
-        reflectedTrianglePipeline = VK_NULL_HANDLE;
-        reflectedLinePipeline = VK_NULL_HANDLE;
+        for (auto semaphore : renderFinishedSemaphores)
+            vkDestroySemaphore(device, semaphore, nullptr);
+        renderFinishedSemaphores.clear();
         for (VkImageView view : swapchainImageViews) {
             vkDestroyImageView(device, view, nullptr);
         }
@@ -1075,6 +752,15 @@ private:
             vkDestroySwapchainKHR(device, swapchain, nullptr);
         }
         swapchain = VK_NULL_HANDLE;
+    }
+
+    void destroyPipelines()
+    {
+        for (auto pipeline : {sunPipeline, trianglePipeline, linePipeline, hudTriangles, hudLines, mirrorMaskPipeline,
+                              mirrorDepthClearPipeline, reflectedTrianglePipeline, reflectedLinePipeline})
+            vkDestroyPipeline(device, pipeline, nullptr);
+        vkDestroyPipelineLayout(device, pipelineLayout, nullptr);
+        vkDestroyRenderPass(device, renderPass, nullptr);
     }
 
     void recreateSwapchain()
@@ -1086,10 +772,15 @@ private:
             return;
         }
         vkDeviceWaitIdle(device);
+        const VkFormat previousFormat = swapchainImageFormat;
         cleanupSwapchain();
         createSwapchain();
         createImageViews();
-        createPipelines();
+        if (previousFormat != swapchainImageFormat) {
+            destroyPipelines();
+            createRenderPass();
+            createPipelines();
+        }
         createDepthResources();
         createFramebuffers();
     }
@@ -1099,26 +790,22 @@ private:
         if (device) {
             vkDeviceWaitIdle(device);
             cleanupSwapchain();
-            if (vertexBuffer) {
-                vkDestroyBuffer(device, vertexBuffer, nullptr);
-                vkFreeMemory(device, vertexMemory, nullptr);
-            }
+            for (auto &stream : dynamicStreams)
+                destroyStream(stream);
+            destroyStream(sceneryStream);
             for (int i = 0; i < MaxFramesInFlight; ++i) {
                 if (imageAvailableSemaphores.size() > size_t(i)) {
                     vkDestroySemaphore(device, imageAvailableSemaphores[i], nullptr);
-                    vkDestroySemaphore(device, renderFinishedSemaphores[i], nullptr);
                     vkDestroyFence(device, inFlightFences[i], nullptr);
                 }
             }
             if (commandPool) {
                 vkDestroyCommandPool(device, commandPool, nullptr);
             }
-            if (pipelineLayout) {
-                vkDestroyPipelineLayout(device, pipelineLayout, nullptr);
-            }
-            if (renderPass) {
-                vkDestroyRenderPass(device, renderPass, nullptr);
-            }
+            destroyPipelines();
+            vkDestroyShaderModule(device, worldVertex, nullptr);
+            vkDestroyShaderModule(device, worldFragment, nullptr);
+            shadows.destroy(device);
             vkDestroyDevice(device, nullptr);
         }
         if (surface) {
@@ -1130,6 +817,7 @@ private:
         if (window) {
             SDL_DestroyWindow(window);
         }
+        game.closePad();
         SDL_Quit();
     }
 };
