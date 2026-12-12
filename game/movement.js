@@ -1,7 +1,8 @@
 import { climbing } from "./climbing.js";
 import R from "@dimforge/rapier3d-compat";
 import { V } from "./models.js";
-export const campSpawn = () => V(0, 0.94, 0);
+import { campSpawn } from "./spawn.js";
+export { campSpawn };
 export function movement(world, sound = () => {}) {
   const cd = R.ColliderDesc,
     rd = R.RigidBodyDesc;
@@ -66,9 +67,11 @@ export function movement(world, sound = () => {}) {
       high.y += 0.32;
       if (
         !world.intersectionWithShape(
-          high,
+          // Check only the headroom added when standing up. Contact with
+          // the floor beneath the existing capsule must not block standing.
+          high.clone().add(V(0, 0.26, 0)),
           player.rotation(),
-          new R.Capsule(0.58, 0.31),
+          new R.Capsule(0.32, 0.31),
           undefined,
           undefined,
           capsule,

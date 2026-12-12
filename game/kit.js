@@ -58,6 +58,8 @@ export async function loadKit(detail) {
   const kit = {};
   await Promise.all(
     Object.keys(models).map(async (name) => {
+      // The highest preset builds fractured granite from the crag material.
+      if (detail === 2 && name === "mossy-boulder") return;
       const path = "../assets/kit/" + name;
       const [buffer, map, normal, distant] = await Promise.all([
         fetch(files[path + detail + ".bin"]).then((r) => r.arrayBuffer()),

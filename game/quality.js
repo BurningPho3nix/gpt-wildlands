@@ -12,7 +12,7 @@ export const profiles = {
     detail: 0,
   },
   normal: {
-    pixels: 1600 * 900,
+    pixels: 1920 * 1080,
     shadows: 1024,
     mirror: 896,
     grass: 8000,
@@ -100,8 +100,9 @@ export function resolution(renderer, preset) {
       devicePixelRatio,
       Math.sqrt(quality.pixels / (innerWidth * innerHeight)),
     );
-    renderer.setPixelRatio(scale * ratio);
-    renderer.setSize(innerWidth, innerHeight, false);
+    // setPixelRatio also resizes the backing buffer. Set all three values
+    // together so a resolution change only allocates it once.
+    renderer.setDrawingBufferSize(innerWidth, innerHeight, scale * ratio);
   }
   function update(now) {
     if (!last) {

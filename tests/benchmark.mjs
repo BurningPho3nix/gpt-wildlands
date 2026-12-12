@@ -1,9 +1,10 @@
+import { instrumentGpu } from "./gpu-stats.mjs";
 import { writeFileSync } from "node:fs";
 import { chromium } from "playwright";
 import { preview } from "vite";
 const server = await preview({ preview: { host: "127.0.0.1", port: 4177 } });
 const preset = process.argv[2] || "potato";
-const width = { potato: 1280, normal: 1600, "get wrecked": 2560 }[preset];
+const width = { potato: 1280, normal: 1920, "get wrecked": 2560 }[preset];
 if (!width) throw Error("Unknown graphics preset");
 const browser = await chromium.launch({
   headless: true,
@@ -26,6 +27,16 @@ try {
   const page = await browser.newPage({
     viewport: { width, height: (width * 9) / 16 },
   });
+  const metrics = await page.context().newCDPSession(page);
+  await metrics.send("Performance.enable", { timeDomain: "threadTicks" });
+  async function mainThreadTime() {
+    const sample = await metrics.send("Performance.getMetrics");
+    return sample.metrics.find((m) => m.name === "TaskDuration").value;
+  }
+  if (process.env.SINGLE_THREAD === "1")
+    await page.addInitScript(() =>
+      Object.defineProperty(navigator, "hardwareConcurrency", { value: 1 }),
+    );
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => {
@@ -35,6 +46,8 @@ try {
     (name) => localStorage.setItem("wildlands.graphics", name),
     preset,
   );
+  const profile = process.env.GPU_STATS === "1";
+  if (profile) await page.addInitScript(instrumentGpu);
   // Track completed GPU submissions without forcing a framebuffer readback.
   await page.addInitScript(() => {
     const request = window.requestAnimationFrame.bind(window);
@@ -54,7 +67,9 @@ try {
           setTimeout(() => request(pump), 1);
           return;
         }
+        window.gpuStats?.begin(gl);
         callback(now);
+        window.gpuStats?.end(gl);
         if (window.capture && gl) {
           window.capture(gl.canvas.toDataURL("image/png").split(",")[1]);
           window.capture = null;
@@ -75,6 +90,19 @@ try {
       );
     }),
   );
+  console.log(
+    "Active game workers",
+    await Promise.all(
+      page.workers().map((worker) => worker.evaluate(() => self.name)),
+    ),
+  );
+  // Verify the starting resolution before adaptive scaling can take effect.
+  const initial = await page
+    .locator("#view")
+    .evaluate((canvas) => canvas.width + "x" + canvas.height);
+  console.log(preset, "initial render size", initial);
+  if (initial !== width + "x" + (width * 9) / 16)
+    throw Error("Unexpected initial render size for " + preset);
   await page.click("#play");
   await page.waitForSelector("#hud");
   async function measure(name, seconds, reverse = false) {
@@ -86,6 +114,8 @@ try {
         document.querySelector("#view").width,
         document.querySelector("#view").height,
       ]);
+    if (profile) await page.evaluate(() => window.gpuStats.start());
+    const cpuStart = await mainThreadTime();
     const [start, t0] = await sample();
     const samples = [];
     let frames = start,
@@ -106,6 +136,18 @@ try {
       }
     }
     await page.keyboard.up(reverse ? "s" : "w");
+    const cpu = 1000 * ((await mainThreadTime()) - cpuStart);
+    console.log(
+      name,
+      "main thread CPU ms per completed frame",
+      (cpu / (frames - start)).toFixed(2),
+    );
+    if (profile)
+      console.log(
+        name,
+        "per submitted frame",
+        await page.evaluate(() => window.gpuStats.stop()),
+      );
     const fps = ((frames - start) * 1000) / (last - t0);
     console.log(name, "GPU completed FPS", fps.toFixed(2), samples);
     // Read a fresh frame after sampling. A page screenshot can block while

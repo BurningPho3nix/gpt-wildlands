@@ -1,6 +1,5 @@
 import * as T from "three";
 import R from "@dimforge/rapier3d-compat";
-import { herdFactory } from "./herd.js";
 import { V } from "./models.js";
 import { elevation, radius } from "./highlands.js";
 import { localPopulation } from "./habitats.js";
@@ -152,34 +151,18 @@ function advance(world, a, visitor, dt) {
   return away;
 }
 
-export function wildlife(scene, world, kit) {
-  let makeAnimal = herdFactory(kit);
-  const active = new Map(),
-    pool = new Map();
+export function wildlifeSimulation(world) {
+  const active = new Map();
   let residents,
     time,
     last = V();
-  const shade = new T.InstancedMesh(
-    new T.PlaneGeometry(2.12, 1.04).rotateX(-Math.PI / 2),
-    new T.ShaderMaterial({
-      transparent: true,
-      depthWrite: false,
-      vertexShader: `varying vec2 v;void main(){v=uv-.5;gl_Position=projectionMatrix*modelViewMatrix*instanceMatrix*vec4(position,1.);}`,
-      fragmentShader: `varying vec2 v;void main(){gl_FragColor=vec4(.036,.024,.016,.47*(1.-smoothstep(.0,.24,dot(v,v))));}`,
-    }),
-    64,
-  );
-  shade.frustumCulled = false;
-  shade.count = 0;
-  const shadowPose = new T.Object3D();
-
   function wake(a) {
     const { name, scale, id } = a;
-    const actor = pool.get(name)?.pop() ?? makeAnimal(scale, id, name);
-    actor.scale.setScalar(scale);
+    const actor = new T.Object3D();
+
     actor.position.set(a.x, elevation(a.x, a.z), a.z);
     actor.rotation.set(0, a.heading, 0, "YXZ");
-    actor.userData.resetPose();
+
     const hare = name === "arctic-hare";
     const body = world.createRigidBody(
       R.RigidBodyDesc.kinematicPositionBased()
@@ -199,7 +182,7 @@ export function wildlife(scene, world, kit) {
       body,
       hare,
       clearance: new R.Ball(0.36 * scale),
-      poseTime: 0,
+
       fresh: true,
       speed: 0,
       air: 0,
@@ -210,17 +193,15 @@ export function wildlife(scene, world, kit) {
       rest: hare ? 1 + rand(a) * 2 : 0,
     });
     active.set(id, a);
-    scene.add(actor);
   }
   function sleep(a) {
-    const { actor, name } = a;
+    const { actor } = a;
     a.x = actor.position.x;
     a.z = actor.position.z;
     a.heading = actor.rotation.y;
-    scene.remove(actor);
+
     world.removeRigidBody(a.body);
-    if (!pool.has(name)) pool.set(name, []);
-    pool.get(name).push(actor);
+
     active.delete(a.id);
     a.actor = a.body = null;
   }
@@ -248,7 +229,7 @@ export function wildlife(scene, world, kit) {
     for (const a of [...active.values()].reverse()) sleep(a);
     residents = localPopulation();
     time = 0;
-    shade.count = 0;
+
     if (saved) {
       for (const a of residents(visitor)) {
         const pose = saved[homeKey(a)];
@@ -270,11 +251,11 @@ export function wildlife(scene, world, kit) {
     stream(visitor);
   }
   reset();
-  scene.add(shade);
+
   function step(dt, visitor = origin) {
     time += dt;
     if (distance(visitor, last) > 7 ** 2) stream(visitor);
-    let count = 0;
+
     for (const a of active.values()) {
       const { actor, body } = a,
         pos = actor.position;
@@ -303,49 +284,33 @@ export function wildlife(scene, world, kit) {
         }
         body.setTranslation(pos, true);
       }
-      const flee = advance(world, a, visitor, dt);
-      const far = distance(pos, visitor) > 32 ** 2;
-      const model = actor.children[0],
-        source = kit[a.name];
-      model.geometry = far && source.distant ? source.distant : source.geometry;
-      model.castShadow = !far;
-      a.poseTime += dt;
-      if (a.fresh || !far || a.poseTime >= 1 / 20) {
-        actor.userData.pose(time, a.poseTime, a.speed, flee);
-        a.poseTime = 0;
-        a.fresh = false;
-      }
+      a.fresh = false;
+      a.away = advance(world, a, visitor, dt);
       body.setNextKinematicTranslation(pos);
       body.setNextKinematicRotation(actor.quaternion);
-      shadowPose.position.set(pos.x, elevation(pos.x, pos.z) + 0.018, pos.z);
-      shadowPose.quaternion.copy(actor.quaternion);
-      shadowPose.scale.copy(actor.scale);
-      shadowPose.updateMatrix();
-      if (count < shade.instanceMatrix.count)
-        shade.setMatrixAt(count++, shadowPose.matrix);
     }
-    shade.count = count;
-    shade.instanceMatrix.needsUpdate = true;
   }
-  function reskin(nextScene, nextKit) {
-    const factory = herdFactory(nextKit);
-    // Keep every live skeleton, including planted feet and mid-flight hares.
-    // Inactive models have no simulation state and are cheap to rebuild.
-    pool.clear();
-    // Detach the old renderer's GPU buffers and disposal listeners before
-    // these objects move to the new context. The bones and transforms stay.
-    shade.dispose();
-    shade.geometry.dispose();
-    shade.material.dispose();
-    for (const { actor } of active.values()) {
-      actor.children[0].skeleton.dispose();
-      factory.dress(actor);
-      nextScene.add(actor);
-    }
-    nextScene.add(shade);
-    scene = nextScene;
-    kit = nextKit;
-    makeAnimal = factory;
+
+  function poses() {
+    return {
+      time,
+      actors: Array.from(
+        active.values(),
+        ({ id, name, scale, actor, speed, away }) => {
+          const { x, y, z } = actor.rotation;
+          return {
+            id,
+            name,
+            scale,
+            position: actor.position,
+            rotation: [x, y, z],
+            speed,
+            away,
+            bound: actor.userData.bound,
+          };
+        },
+      ),
+    };
   }
-  return { step, reset, reskin, snapshot };
+  return { step, reset, snapshot, poses };
 }

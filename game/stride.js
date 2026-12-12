@@ -112,7 +112,9 @@ export function animateBody(actor, geometry, material, name, variant) {
           Math.pow(Math.max(0, Math.sin(time * 0.67 + variant)), 4) *
           (1 - Math.min(speed, 1));
     bones[1].rotation.y = 0.105 * Math.sin(time * 0.93 + variant);
-    actor.updateMatrixWorld(true);
+    // Foot placement only needs the actor transform. Update the skeleton
+    // once, after assigning the new leg rotations below.
+    actor.updateWorldMatrix(false, false);
     inverse.copy(actor.matrixWorld).invert();
     heading.set(Math.cos(yaw), 0, -Math.sin(yaw));
     for (let i = 0; i < 4; i++) {

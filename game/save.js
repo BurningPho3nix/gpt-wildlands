@@ -84,6 +84,10 @@ export function captureOuting(motion, camera, crates, held, animals) {
 }
 export function saveOuting(storage, motion, camera, crates, held, animals) {
   const snapshot = captureOuting(motion, camera, crates, held, animals);
+  return storeSnapshot(storage, snapshot);
+}
+
+export function storeSnapshot(storage, snapshot) {
   if (!validOuting(snapshot)) return false;
   try {
     storage.setItem(saveKey, JSON.stringify(snapshot));

@@ -52,14 +52,24 @@ export async function surfaces(scene, quality) {
     new T.ShaderMaterial({
       depthWrite: false,
       uniforms: { sky: { value: sky } },
-      vertexShader: `varying vec2 v;void main(){v=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
-      fragmentShader: `uniform sampler2D sky;varying vec2 v;
- void main(){
- float summit=smoothstep(12.,130.,cameraPosition.y);
- vec2 skyUv=vec2(v.x,v.y+summit*.34*(1.-v.y));
- vec3 rgb=texture2D(sky,skyUv).rgb;
- gl_FragColor=vec4(mix(vec3(.69,.78,.88),rgb,smoothstep(.507-.044*summit,.61,v.y)),1.);
- }`,
+      // Sky UVs and the unbounded haze coordinate are affine in UV at
+      // any one elevation. Interpolate them, then ease the fade per pixel.
+      vertexShader: `
+        varying vec3 skyCoord;
+        void main() {
+          float summit = smoothstep(12., 130., cameraPosition.y);
+          float base = .507 - .044 * summit;
+          skyCoord = vec3(uv.x, uv.y + summit * .34 * (1. - uv.y),
+                          (uv.y - base) / (.61 - base));
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
+        }`,
+      fragmentShader: `
+        uniform sampler2D sky;
+        varying vec3 skyCoord;
+        void main() {
+          vec3 rgb = texture2D(sky, skyCoord.xy).rgb;
+          gl_FragColor = vec4(mix(vec3(.69, .78, .88), rgb, smoothstep(0., 1., skyCoord.z)), 1.);
+        }`,
     }),
   );
   dome.rotation.y = Math.PI / 2;
@@ -116,11 +126,15 @@ export async function surfaces(scene, quality) {
         .replace(
           "#include <map_fragment>",
           `
+ #ifdef GRASS_ONLY
+ diffuseColor.rgb=texture2D(leaf,vMapUv*1.4).rgb*vec3(.88,1.26,.69)*vColor.g;
+ #else
  vec3 soil=texture2D(map,vMapUv).rgb;
  vec3 grass=texture2D(leaf,vMapUv*1.4).rgb;
  diffuseColor.rgb=mix(soil*1.22,grass*vec3(.88,1.26,.69),vColor.r)*vColor.g;
  vec3 alpine=mix(vec3(.22,.195,.17),vec3(.72,.79,.87),smoothstep(.68,.92,vColor.b));
- diffuseColor.rgb=mix(diffuseColor.rgb,alpine*(.76+soil.r*.95),smoothstep(.04,.44,vColor.b));`,
+ diffuseColor.rgb=mix(diffuseColor.rgb,alpine*(.76+soil.r*.95),smoothstep(.04,.44,vColor.b));
+ #endif`,
         )
         .replace("#include <color_fragment>", "");
   };

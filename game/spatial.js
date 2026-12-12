@@ -31,7 +31,7 @@ export function partition(points, size) {
 
 // Generate outlying cells on demand. The same seed gives identical scenery
 // for render and collision queries regardless of which road the player took.
-export function streamedCells(points, size, generate) {
+export function streamedCells(points, size, generate, retention = 500) {
   const index = partition(points, size);
   const recent = new Map();
   function* nearby(x, z, range) {
@@ -58,7 +58,10 @@ export function streamedCells(points, size, generate) {
       }
     if (recent.size > 144) {
       for (const [key, [a, b]] of recent)
-        if (Math.max(Math.abs(x - a), Math.abs(z - b)) > 500) {
+        if (
+          Math.max(Math.abs(x - a), Math.abs(z - b)) >
+          Math.max(retention, range + size)
+        ) {
           recent.delete(key);
           index.cells.delete(key);
         }

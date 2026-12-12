@@ -1,4 +1,4 @@
-import { climbable } from "./climbing.js";
+import { pack, unpack } from "./geometry.js";
 import * as T from "three";
 import { kit, mesh, V } from "./models.js";
 import { ground, finishTerrain } from "./trail.js";
@@ -80,13 +80,15 @@ const peaks = [
 // Cache only requested samples. Both visual levels and the collision grid
 // use identical world coordinates and the same diagonal in each square.
 const side = (2 * radius) / 10 + 1;
-const heights = new Float32Array(side * side).fill(NaN);
+// Allocate rows on demand so workers building separate strips only cache their own area.
+const heights = [];
 function sample(x, z) {
   x = T.MathUtils.clamp(x, -radius, radius);
   z = T.MathUtils.clamp(z, -radius, radius);
-  const k = (x + radius) / 10 + ((z + radius) / 10) * side;
-  if (Number.isNaN(heights[k])) heights[k] = ridge(x, z);
-  return heights[k];
+  const row = (heights[(z + radius) / 10] ??= new Float32Array(side).fill(NaN));
+  const k = (x + radius) / 10;
+  if (Number.isNaN(row[k])) row[k] = ridge(x, z);
+  return row[k];
 }
 export function elevation(x, z) {
   if (Math.max(Math.abs(x), Math.abs(z)) < 150) return ground(x, z);
@@ -103,9 +105,9 @@ export function elevation(x, z) {
 
 export const tileSize = 250;
 const farStep = 50;
-function grid(x0, z0, width, step) {
+function grid(x0, z0, width, step, rows = width / step + 1) {
   const count = width / step;
-  const g = new T.PlaneGeometry(width, width, count, count);
+  const g = new T.PlaneGeometry(width, (rows - 1) * step, count, rows - 1);
   const { position, normal } = g.attributes;
   const n = V();
   for (let i = 0; i < position.count; i++) {
@@ -121,11 +123,38 @@ function grid(x0, z0, width, step) {
   }
   return finishTerrain(g);
 }
+export const horizonRows = (2 * radius) / farStep + 1;
+export function horizonStrip(first, rows) {
+  const strip = grid(
+    -radius,
+    -radius + first * farStep,
+    2 * radius,
+    farStep,
+    rows,
+  );
+  strip.setIndex(null);
+  return pack(strip);
+}
+
+export function joinHorizon(strips) {
+  const g = new T.BufferGeometry();
+  for (const [name, [, size]] of Object.entries(strips[0].attributes)) {
+    const data = new Float32Array(horizonRows ** 2 * size);
+    let offset = 0;
+    for (const strip of strips) {
+      const [array] = strip.attributes[name];
+      data.set(array, offset);
+      offset += array.length;
+    }
+    g.setAttribute(name, new T.BufferAttribute(data, size));
+  }
+  return g;
+}
+
 function insideCamp(x, z) {
   return x >= -150 && x < 150 && z >= -150 && z < 150;
 }
-export function mountainMesh(x0, z0) {
-  const g = grid(x0, z0, tileSize, 10);
+function mountainIndices(x0, z0) {
   const indices = [],
     n = tileSize / 10;
   for (let j = 0; j < n; j++)
@@ -134,8 +163,33 @@ export function mountainMesh(x0, z0) {
       const k = i + j * (n + 1);
       indices.push(k, k + n + 1, k + 1, k + n + 1, k + n + 2, k + 1);
     }
-  g.setIndex(indices);
+  return indices;
+}
+
+export function mountainMesh(x0, z0) {
+  const g = grid(x0, z0, tileSize, 10);
+  g.setIndex(mountainIndices(x0, z0));
   return g;
+}
+
+// The physics worker only needs positions and indices, never UVs, normals or LOD stitching.
+export function mountainShape(x, z) {
+  const n = tileSize / 10 + 1;
+  const vertices = new Float32Array(n * n * 3);
+  for (let i = 0; i < n * n; i++) {
+    const a = x + (i % n) * 10,
+      b = z + Math.floor(i / n) * 10;
+    vertices[i * 3] = a;
+    vertices[i * 3 + 1] = sample(a, b);
+    vertices[i * 3 + 2] = b;
+  }
+  return [vertices, new Uint32Array(mountainIndices(x, z))];
+}
+
+export function tileCentre(value, last) {
+  return Math.abs(value - last) < tileSize / 2 + 6
+    ? last
+    : Math.round(value / tileSize) * tileSize;
 }
 
 // Along the outer rim only, place intermediate vertices on the corresponding
@@ -165,17 +219,11 @@ function stitch(tile, mask) {
   p.needsUpdate = true;
 }
 
-export function terrainStream(
-  scene,
-  world,
-  R,
-  quality,
-  mat,
-  colliders = new Map(),
-) {
-  const active = new Map();
+export function terrainStream(scene, quality, mat, far, jobs) {
+  const active = new Map(),
+    pending = new Map();
   const half = [1, 2, 4][quality.detail];
-  const far = grid(-radius, -radius, 2 * radius, farStep);
+  far ??= grid(-radius, -radius, 2 * radius, farStep);
   const stride = (2 * radius) / farStep + 1;
   const reach = quality.detail === 2 ? 1800 : 1250;
   const indices = new T.BufferAttribute(
@@ -187,14 +235,40 @@ export function terrainStream(
   horizon.renderOrder = 2;
   scene.add(horizon);
   let prevX, prevZ;
-  return (eye) => {
+  function preload(eye, ring = 0) {
+    if (!jobs) return;
+    const cx = tileCentre(eye.x, prevX),
+      cz = tileCentre(eye.z, prevZ);
+    const reach = tileSize * (half + ring);
+    const batch = [];
+    for (
+      let z = Math.max(-radius, cz - reach);
+      z < Math.min(radius, cz + reach);
+      z += tileSize
+    )
+      for (
+        let x = Math.max(-radius, cx - reach);
+        x < Math.min(radius, cx + reach);
+        x += tileSize
+      ) {
+        const key = x + "," + z;
+        if (active.has(key)) continue;
+        let tile = pending.get(key);
+        if (!tile) {
+          tile = { x, z };
+          pending.set(key, tile);
+          tile.ready = jobs("tile", x, z).then((data) => {
+            if (pending.get(key) === tile) tile.geometry = unpack(data);
+          });
+        }
+        batch.push(tile.ready);
+      }
+    return Promise.all(batch);
+  }
+  function update(eye) {
     // A small overlap prevents rebuilding tiles repeatedly at a boundary.
-    const centre = (value, last) =>
-      Math.abs(value - last) < tileSize / 2 + 6
-        ? last
-        : Math.round(value / tileSize) * tileSize;
-    const cx = centre(eye.x, prevX),
-      cz = centre(eye.z, prevZ);
+    const cx = tileCentre(eye.x, prevX),
+      cz = tileCentre(eye.z, prevZ);
     if (prevX === cx && prevZ === cz) return;
     prevX = cx;
     prevZ = cz;
@@ -230,39 +304,17 @@ export function terrainStream(
 
       active.delete(key);
     }
-    const live = new Set();
+
     for (const [key, [x, z]] of wanted) {
       let tile = active.get(key);
       if (!tile) {
-        const g = mountainMesh(x, z);
+        const g = pending.get(key)?.geometry ?? mountainMesh(x, z);
         const mesh = new T.Mesh(g, mat);
         mesh.renderOrder = 1;
         mesh.receiveShadow = true;
         scene.add(mesh);
         tile = { x, z, mesh };
         active.set(key, tile);
-      }
-      // Keep only the four closest collision tiles, independent of graphics.
-      const physical =
-        x >= cx - tileSize &&
-        x < cx + tileSize &&
-        z >= cz - tileSize &&
-        z < cz + tileSize;
-      if (physical) live.add(key);
-      if (physical && !colliders.has(key)) {
-        stitch(tile, 0);
-        const g = tile.mesh.geometry;
-        colliders.set(
-          key,
-          climbable(
-            world.createCollider(
-              R.ColliderDesc.trimesh(
-                g.attributes.position.array,
-                new Uint32Array(g.index.array),
-              ),
-            ),
-          ),
-        );
       }
       stitch(
         tile,
@@ -272,10 +324,17 @@ export function terrainStream(
           (x + tileSize < radius && !near(x + tileSize, z) ? 8 : 0),
       );
     }
-    for (const [key, collider] of colliders) {
-      if (live.has(key)) continue;
-      world.removeCollider(collider, false);
-      colliders.delete(key);
+    if (jobs) {
+      for (const [key, tile] of pending)
+        if (
+          active.has(key) ||
+          tile.x < minX - tileSize ||
+          tile.x > maxX ||
+          tile.z < minZ - tileSize ||
+          tile.z > maxZ
+        )
+          pending.delete(key);
+      preload(eye, 1);
     }
     let count = 0;
     for (
@@ -302,10 +361,12 @@ export function terrainStream(
     indices.clearUpdateRanges();
     indices.addUpdateRange(0, count);
     indices.needsUpdate = true;
-  };
+  }
+  update.preload = preload;
+  return update;
 }
 
-export function highlands(scene, world, R, quality, mat, state) {
+export function highlands(scene, fixed, quality, mat, far, jobs) {
   const mast = kit((b, p, o, l) => {
     p(0x35444e, 0, 6, 0, 0.32, 16, 0.14);
     for (let i = 0; i < 5; i++)
@@ -321,17 +382,7 @@ export function highlands(scene, world, R, quality, mat, state) {
     const m = mesh(mast, new T.MeshLambertMaterial({ vertexColors: true }));
     m.position.set(x, elevation(x, z), z);
     scene.add(m);
-    if (!state.ready)
-      world.createCollider(
-        R.ColliderDesc.cylinder(8, 0.32).setTranslation(x, m.position.y + 6, z),
-      );
+    fixed?.("cylinder", [8, 0.32], [x, m.position.y + 6, z]);
   }
-  return terrainStream(
-    scene,
-    world,
-    R,
-    quality,
-    mat,
-    (state.terrain ??= new Map()),
-  );
+  return terrainStream(scene, quality, mat, far, jobs);
 }

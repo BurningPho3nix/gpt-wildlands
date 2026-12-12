@@ -1,22 +1,23 @@
+import { mainLayer } from "./visibility.js";
+import { campSpawn } from "./spawn.js";
 import { transferMenu } from "./transfer.js";
-import {
-  browserStorage,
-  captureOuting,
-  readOuting,
-  saveOuting,
-  restoreOuting,
-} from "./save.js";
+import { browserStorage, storeSnapshot, readOuting } from "./save.js";
 import { hiker } from "./hiker.js";
 import { loadKit } from "./kit.js";
-import { wildlife } from "./wildlife.js";
+import { wildlifeView } from "./wildlife-view.js";
+import {
+  workerBudget,
+  sceneryPool,
+  prepareScenery,
+  startSimulation,
+} from "./workers.js";
 import { fieldMap } from "./map.js";
 
-import { sites, elevation } from "./highlands.js";
+import { sites } from "./highlands.js";
 import { profiles, initialPreset, settings, resolution } from "./quality.js";
-import { placeCargo, cargoMesh, cast, targetCargo, carry } from "./cargo.js";
-import { movement, campSpawn } from "./movement.js";
+import { cargoSites, cargoMesh } from "./cargo-view.js";
 import * as T from "three";
-import R from "@dimforge/rapier3d-compat";
+
 import { V } from "./models.js";
 import { valley } from "./valley.js";
 
@@ -27,19 +28,37 @@ function label(id, text) {
   if (node.textContent !== text) node.textContent = text;
 }
 const camera = new T.PerspectiveCamera(70, 1, 0.055, 4100);
-const scenery = {};
+const scenery = { shapes: [] };
+const budget = workerBudget(navigator.hardwareConcurrency);
+const jobs = sceneryPool(Math.max(0, budget - 1));
 
 async function buildView(name, canvas) {
   const scene = new T.Scene();
   const quality = profiles[name];
-  const [textures, kit, avatar] = await Promise.all([
+  const [textures, kit, avatar, prepared] = await Promise.all([
     surfaces(scene, quality),
     loadKit(quality.detail),
     hiker(scene, quality),
+    prepareScenery(jobs, scenery, quality.detail),
   ]);
   textures.kit = kit;
   avatar.root.visible = false;
-  const animate = valley(scene, world, R, textures, quality, scenery);
+  const animate = valley(
+    scene,
+    textures,
+    quality,
+    scenery,
+    prepared,
+    jobs,
+    () => {
+      dirty = true;
+    },
+  );
+  const cargo = cargoSites.map(([, , , ball]) => {
+    const obj = cargoMesh(ball, textures);
+    scene.add(obj);
+    return obj;
+  });
   // WebGL fixes MSAA at context creation. Prepare the replacement offscreen
   // so even changes to antialiasing can be applied without navigation.
   const renderer = new T.WebGLRenderer({
@@ -49,7 +68,7 @@ async function buildView(name, canvas) {
   });
   renderer.shadowMap.enabled = !!quality.shadows;
   renderer.shadowMap.type =
-    quality.detail === 2 ? T.PCFSoftShadowMap : T.BasicShadowMap;
+    quality.detail === 2 ? T.PCFShadowMap : T.BasicShadowMap;
   renderer.outputColorSpace = T.SRGBColorSpace;
   const display = resolution(renderer, name);
   return {
@@ -59,6 +78,7 @@ async function buildView(name, canvas) {
     display,
     quality,
     textures,
+    cargo,
     avatar,
     animate,
   };
@@ -67,9 +87,15 @@ function release(view) {
   view.renderer.dispose();
   view.renderer.forceContextLoss();
 }
-await R.init();
-const world = new R.World(V(0, -16, 0));
-let view = await buildView(initialPreset, $("view"));
+
+const initialView = buildView(initialPreset, $("view"));
+const simulationReady = startSimulation(
+  initialView.then(() => ({ shapes: scenery.shapes, points: scenery.points })),
+  budget > 0,
+);
+let view = await initialView;
+const simulate = await simulationReady;
+scenery.shapes = null;
 let dirty = true;
 function resize() {
   dirty = true;
@@ -91,22 +117,98 @@ $("close").onclick = () => {
   $("options").hidden = true;
   document.querySelector("nav").hidden = false;
 };
-const dt = (world.timestep = 1 / 60);
-const stick = V(),
-  motion = movement(world, footstep);
-const { player, capsule, velocity } = motion;
+const stick = V();
 let chase = false;
-const eye = V();
-const animals = wildlife(view.scene, world, view.textures.kit);
-const crates = placeCargo(world, view.scene, view.textures);
+const animals = wildlifeView(view.scene, view.textures.kit);
 let running = false,
   started = !!saved;
-let keys = new Set(),
-  yaw = 0,
+const keys = new Set(),
+  actions = [];
+let yaw = 0,
   pitch = 0,
-  zoom = false,
-  held = null;
-const dir = V();
+  zoom = false;
+let state,
+  feet = [],
+  elapsedPending = 0,
+  busy = false,
+  generation = 0,
+  loading = false;
+function capture() {
+  return { ...state.outing, yaw, pitch, chase };
+}
+function paintBodies(target, time) {
+  const { outing, velocity, stride, contacts, carrying, poses } = state;
+  const { position, climb, cargo } = outing;
+  for (const [i, obj] of target.cargo.entries()) {
+    obj.position.copy(cargo[i].position);
+    obj.quaternion.copy(cargo[i].rotation);
+    obj.visible =
+      obj.position.distanceToSquared(position) <
+      (target.quality.low ? 155 : 380) ** 2;
+  }
+  animals.paint(poses, position, state.reset);
+  state.reset = false;
+  target.avatar.root.visible = started;
+  feet = [];
+  if (started)
+    target.avatar.pose(
+      {
+        player: { translation: () => position },
+        velocity,
+        stride,
+        crouched: outing.crouched,
+        grounded: outing.grounded,
+        climb: { active: !!climb, distance: 0, ...climb },
+        groundAt(sample) {
+          feet.push(sample.clone().sub(position));
+          return contacts[feet.length - 1];
+        },
+      },
+      yaw,
+      pitch,
+      time,
+      carrying,
+    );
+}
+function advance(elapsed) {
+  elapsedPending = Math.min(0.1, elapsedPending + elapsed);
+  if (busy || loading) return;
+  busy = true;
+  const sent = generation;
+  const input = {
+    elapsed: elapsedPending,
+    keys: [...keys, ...padKeys],
+    stick,
+    yaw,
+    pitch,
+    zoom: zoom || padZoom,
+    chase,
+    actions: actions.splice(0),
+    feet,
+  };
+  elapsedPending = 0;
+  const travel = input.actions.findLast(
+    (action) => typeof action === "number" || action === "reset",
+  );
+  const destination = travel === "reset" ? 0 : travel;
+  const preload =
+    destination === undefined
+      ? null
+      : view.animate.preload({
+          x: sites[destination][1],
+          z: sites[destination][2] + (destination ? 4 : 0),
+        });
+  Promise.all([simulate(input), preload])
+    .then(([next]) => {
+      if (sent !== generation) return;
+      state = next;
+      state.reset = input.actions.includes("reset");
+      if (running) for (const args of next.sounds) footstep(...args);
+    })
+    .finally(() => {
+      busy = false;
+    });
+}
 let audio;
 function footstep(f, d, level, end) {
   if (!audio) return;
@@ -143,28 +245,13 @@ function sound(f, length, level = 0.05, end = f / 2) {
   o.stop(now + length);
 }
 function reset() {
-  held = null;
   yaw = pitch = 0;
   zoom = false;
-  animals.reset();
-  motion.reset();
-  for (const [body, { start }] of crates) {
-    body.setTranslation(start, true);
-    body.setRotation(new T.Quaternion(), true);
-    body.setLinvel(V(), true);
-    body.setAngvel(V(), true);
-  }
+  actions.push("reset");
 }
 function save() {
-  if (!running) return;
-  const ok = saveOuting(
-    storage,
-    motion,
-    { yaw, pitch, chase },
-    crates,
-    held,
-    animals,
-  );
+  if (!running || loading) return;
+  const ok = storeSnapshot(storage, capture());
   const mapped = chart.save();
   if (ok) $("new-exploration").hidden = false;
   label(
@@ -186,16 +273,16 @@ function pause() {
   save();
   running = false;
   keys.clear();
+  actions.length = elapsedPending = 0;
   zoom = false;
   $("map").hidden = true;
   $("menu").hidden = false;
   $("hud").hidden = true;
   $("play").textContent = "Resume";
   $("location").textContent =
-    "Cedar Pass   /   " + nearestSite(player.translation());
+    "Cedar Pass   /   " + nearestSite(state.outing.position);
 }
 function start() {
-  if (!started) reset();
   audio ??= new AudioContext();
   audio.resume();
   view.display.reset();
@@ -222,9 +309,6 @@ addEventListener("blur", () => {
     pause();
   }
 });
-const ray = (length) =>
-  cast(world, eye, camera.getWorldDirection(dir), capsule, length);
-const pickup = () => !motion.climbing && targetCargo(crates, ray(4));
 addEventListener("keydown", (e) => {
   if (!running || e.repeat) return;
   keys.add(e.code);
@@ -234,21 +318,18 @@ addEventListener("keydown", (e) => {
   }
   if (e.code === "KeyV") chase = !chase;
   if (e.code === "KeyM") chart.toggle();
-  if (e.code === "Space") motion.queueJump();
+  if (e.code === "Space") actions.push("jump");
   if (e.code === "KeyR") reset();
   if (/^Digit[1-9]$/.test(e.code)) {
     const digit = Number(e.code.slice(5));
     const index = e.shiftKey && digit <= 4 ? 8 + digit : digit - 1;
     const [, x, z] = sites[index];
     $("map").hidden = true;
-    motion.reset();
-    held = null;
+    actions.push(index);
     pitch = 0;
     yaw = index && index < 6 ? Math.atan2(x, z) : 0;
-    const landing = index ? z + 4 : z;
-    player.setTranslation(V(x, elevation(x, landing) + 1.4, landing), true);
   }
-  if (e.code === "KeyE") held = held ? null : pickup();
+  if (e.code === "KeyE") actions.push("pickup");
 });
 addEventListener("keyup", (e) => keys.delete(e.code));
 addEventListener("mousemove", (e) => {
@@ -280,21 +361,13 @@ bindMouse(view.canvas);
 async function changeGraphics(name) {
   if (running) throw Error("Pause before changing presets");
   const next = await buildView(name, view.canvas.cloneNode(false));
-  const pending = new Map();
+
   try {
     next.display.resize();
-    next.animate(time, player.translation());
-    next.avatar.root.visible = started;
+    await next.animate.preload(state.outing.position);
+    next.animate(time, state.outing.position);
     next.avatar.gait = view.avatar.gait;
-    if (started) next.avatar.pose(motion, yaw, pitch, time, !!held);
-    for (const [body, entry] of crates) {
-      const obj = cargoMesh(entry.ball, next.textures);
-      obj.position.copy(body.translation());
-      obj.quaternion.copy(body.rotation());
-      obj.visible = entry.obj.visible;
-      next.scene.add(obj);
-      pending.set(entry, obj);
-    }
+    paintBodies(next, time);
     animals.reskin(next.scene, next.textures.kit);
     next.renderer.render(next.scene, camera);
     if (next.renderer.getContext().isContextLost())
@@ -304,7 +377,7 @@ async function changeGraphics(name) {
     release(next);
     throw error;
   }
-  for (const [entry, obj] of pending) entry.obj = obj;
+
   bindMouse(next.canvas);
   const old = view;
   old.canvas.replaceWith(next.canvas);
@@ -340,8 +413,8 @@ function controller(elapsed) {
   pitch = T.MathUtils.clamp(pitch - axis(3) * speed, -1.47, 1.47);
   if (buttons[10]) padKeys.add("ShiftLeft");
   if (buttons[1]) padKeys.add("KeyC");
-  if (tapped(0)) motion.queueJump();
-  if (tapped(2)) held = held ? null : pickup();
+  if (tapped(0)) actions.push("jump");
+  if (tapped(2)) actions.push("pickup");
   if (buttons[7]) padKeys.add("KeyF");
   if (buttons[0]) padKeys.add("Space");
   if (tapped(3)) chase = !chase;
@@ -353,80 +426,37 @@ function controller(elapsed) {
   }
   previous = buttons;
 }
-const down = (k) =>
-  Number(!(held && k === "KeyF") && (keys.has(k) || padKeys.has(k)));
-function step() {
-  motion.advance(down, yaw, zoom || padZoom, stick);
-
-  if (held) {
-    if (!carry(held, eye, camera.getWorldDirection(dir), velocity)) held = null;
-  }
-  animals.step(dt, player.translation());
-  world.step();
-}
 let last = performance.now(),
-  acc = 0,
   time = 0;
 function nearestSite(pos) {
-  return sites.reduce(
-    (best, [name, x, z]) => {
-      const distance = Math.hypot(pos.x - x, pos.z - z);
-      return distance < best[1] ? [name, distance] : best;
-    },
-    ["", Infinity],
-  )[0];
+  let best = Infinity,
+    closest;
+  for (const [name, x, z] of sites) {
+    const distance = (pos.x - x) ** 2 + (pos.z - z) ** 2;
+    if (distance < best) {
+      best = distance;
+      closest = name;
+    }
+  }
+  return closest;
 }
 function frame(now) {
-  const { display, animate, quality, avatar, scene, renderer } = view;
+  const { display, animate, scene, renderer } = view;
   const elapsed = Math.max(0, Math.min(0.1, (now - last) / 1000));
   last = now;
   if (running) {
     controller(elapsed);
     display.update(now);
   }
-  if (running || time === 0) {
+  if (!loading && (running || time === 0)) {
     time += elapsed;
-    animate(time, player.translation());
-    if (!running && started) {
-      // Build the restored terrain contacts before moving the character.
-      // Keep the title preview still, even when resuming on a cliff.
-      animals.step(dt, player.translation());
-      world.step();
-    } else {
-      acc += elapsed;
-      while (acc >= dt) {
-        step();
-        acc -= dt;
-      }
-    }
-    const location = player.translation();
-    for (const [body, { obj }] of crates) {
-      obj.position.copy(body.translation());
-      obj.visible =
-        obj.position.distanceToSquared(location) <
-        (quality.low ? 155 : 380) ** 2;
-      obj.quaternion.copy(body.rotation());
-    }
-    camera.position.copy(location);
+    // Run physics for the next frame alongside this frame's graphics work.
+    if (running) advance(elapsed);
+    const { position: location, climb } = state.outing;
+    animate(time, location);
+    paintBodies(view, time);
+    camera.position.copy(state.eye);
     if (!started) camera.position.z += 3;
-    const { stride, crouched } = motion;
-    camera.position.y += (crouched ? 0.39 : 0.74) + 0.023 * Math.sin(stride);
-    if (!motion.climbing && started) {
-      // Lean over the chest when looking down. Stop short of solid surfaces.
-      const lean =
-        (crouched ? 0.34 : 0.17) * T.MathUtils.smoothstep(-pitch, 0.27, 1.31);
-      if (lean > 0) {
-        const forward = V(-Math.sin(yaw), 0, -Math.cos(yaw));
-        const hit = cast(world, camera.position, forward, capsule, lean + 0.15);
-        camera.position.addScaledVector(
-          forward,
-          hit ? Math.max(0, hit.timeOfImpact - 0.15) : lean,
-        );
-      }
-    }
-    eye.copy(camera.position);
-    avatar.root.visible = started;
-    if (started) avatar.pose(motion, yaw, pitch, time, !!held);
     camera.rotation.set(started ? pitch : 0.088, yaw, 0, "YXZ");
 
     let external = false;
@@ -434,20 +464,21 @@ function frame(now) {
       const behind = V(0, 0.085, 1)
         .applyQuaternion(camera.quaternion)
         .normalize();
-      const hit = cast(world, eye, behind, capsule, 3.8);
-      const distance = (hit?.timeOfImpact ?? 3.8) - 0.26;
+      const distance = state.distance;
       if (distance > 0.85) {
         camera.position.addScaledVector(behind, distance);
         external = true;
       }
     }
     camera.layers.set(0);
-    camera.layers.enable(3);
+    camera.layers.enable(mainLayer);
     camera.layers.enable(external ? 2 : 1);
-    camera.fov +=
-      ((zoom || padZoom ? 36 : 70) - camera.fov) *
-      (1 - Math.exp(-elapsed * 16));
-    camera.updateProjectionMatrix();
+    const fov = zoom || padZoom ? 36 : 70;
+    if (camera.fov !== fov) {
+      camera.fov += (fov - camera.fov) * (1 - Math.exp(-elapsed * 16));
+      if (Math.abs(fov - camera.fov) < 1e-8) camera.fov = fov;
+      camera.updateProjectionMatrix();
+    }
     if (running) {
       chart.track(location);
       chart.show(location, yaw);
@@ -462,24 +493,25 @@ function frame(now) {
       );
       label(
         "hint",
-        motion.climbing
-          ? motion.climb.waiting
+        climb
+          ? state.waiting
             ? "Hold F to resume climbing   ·   Space to push off"
-            : motion.mantling
+            : climb.ledge
               ? "Pulling up"
               : "W S  Climb   ·   A D  Traverse   ·   Space  Push off"
-          : held
+          : state.carrying
             ? "E  Set down"
-            : motion.canClimb
+            : state.canClimb
               ? "Hold F  ·  Climb"
-              : pickup()
+              : state.pickup
                 ? "E   Pick up"
                 : "",
       );
-      $("cursor").hidden = motion.climbing || (!held && !$("hint").textContent);
+      const hideCursor = !!climb || (!state.carrying && !$("hint").textContent);
+      if ($("cursor").hidden !== hideCursor) $("cursor").hidden = hideCursor;
       label(
         "status",
-        nearestSite(location) + "  ·  " + Math.round(eye.y + 1380) + " m",
+        nearestSite(location) + "  ·  " + Math.round(state.eye.y + 1380) + " m",
       );
     }
     dirty = true;
@@ -490,12 +522,28 @@ function frame(now) {
   }
   requestAnimationFrame(frame);
 }
-function loadOuting(outing) {
-  started = true;
-  $("new-exploration").hidden = false;
-  ({ yaw, pitch, chase } = outing);
-  held = restoreOuting(outing, motion, crates, animals);
-  label("location", "Cedar Pass   /   " + nearestSite(outing.position));
+async function loadOuting(outing) {
+  const request = ++generation;
+  loading = true;
+  actions.length = elapsedPending = 0;
+  feet = [];
+  if (outing) {
+    started = true;
+    $("new-exploration").hidden = false;
+    ({ yaw, pitch, chase } = outing);
+    label("location", "Cedar Pass   /   " + nearestSite(outing.position));
+  }
+  const [next] = await Promise.all([
+    simulate({ load: outing, yaw, pitch, chase }),
+    view.animate.preload(outing?.position ?? campSpawn()),
+  ]);
+  if (request !== generation) return;
+  state = next;
+  state.reset = true;
+  loading = false;
+  time = 0;
+  camera.fov = 70;
+  camera.updateProjectionMatrix();
 }
 transferMenu({
   storage,
@@ -503,13 +551,7 @@ transferMenu({
   hasOuting: () => started,
   capture() {
     return {
-      outing: captureOuting(
-        motion,
-        { yaw, pitch, chase },
-        crates,
-        held,
-        animals,
-      ),
+      outing: capture(),
       pages: chart.archive(),
     };
   },
@@ -526,12 +568,10 @@ transferMenu({
       wildlife: {},
     };
   },
-  load(outing, fresh) {
+  async load(outing, fresh) {
     chart.reload();
-    loadOuting(outing);
-    // Refresh the title preview with the same first frame as a local save.
-    time = acc = 0;
-    camera.fov = 70;
+    const ready = loadOuting(outing);
+    // Keep pointer lock inside the click gesture for a new exploration.
     if (fresh) {
       label("save-status", "");
       start();
@@ -539,10 +579,11 @@ transferMenu({
       label("play", "Continue");
       label("save-status", "Save imported");
     }
+    await ready;
   },
 });
-if (saved) loadOuting(saved);
-else reset();
+await loadOuting(saved);
+last = performance.now();
 frame(last + 17);
 $("play").textContent = saved ? "Continue" : "Explore";
 if (!storage)

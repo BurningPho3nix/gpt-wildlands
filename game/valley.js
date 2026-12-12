@@ -1,18 +1,33 @@
+import {
+  cropReflection,
+  instanceVisibility,
+  mainLayer,
+  mirrorLayer,
+} from "./visibility.js";
+import { meadow, mountainCover, outcrops, boulder } from "./understory.js";
 import { woodland, treeCell } from "./habitats.js";
 import { crags } from "./crags.js";
-import { climbable } from "./climbing.js";
+import { unpack } from "./geometry.js";
 import { partition, streamedCells } from "./spatial.js";
 import { highlands, radius, elevation, sites } from "./highlands.js";
 import { terrainLod } from "./compact.js";
 import { forest } from "./forest.js";
-import { ground, trail, terrainMesh } from "./trail.js";
+import { ground, trail } from "./trail.js";
 import * as T from "three";
 import { Reflector } from "three/addons/objects/Reflector.js";
 import { kit, mesh, station, V } from "./models.js";
-export function valley(scene, world, R, textures, quality, state = {}) {
-  // Static colliders belong to the outing. Rebuild only the visual meshes
-  // when changing presets and keep the live tree and mountain colliders.
-  const fixed = state.ready ? null : world;
+export function valley(
+  scene,
+  textures,
+  quality,
+  state,
+  prepared,
+  jobs,
+  refresh,
+) {
+  // The simulation owns one collision world throughout graphics changes.
+  const fixed = state.ready ? null : (...shape) => state.shapes.push(shape);
+  const detailed = quality.detail === 2;
   let seed = 942;
   const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   const add = (o, x = 0, y = 0, z = 0) => {
@@ -20,18 +35,13 @@ export function valley(scene, world, R, textures, quality, state = {}) {
     o.position.set(x, y, z);
     return o;
   };
-  const cd = R.ColliderDesc;
+
   const campDetails = new T.Group();
   scene.add(campDetails);
   function solid(g, x = 0, y = 0, z = 0, rock = false) {
     const m = add(mesh(g, textures.wood), x, y, z),
       p = g.attributes.position;
-    const indices =
-      g.index?.array || Uint32Array.from({ length: p.count }, (_, i) => i);
-    const collider = fixed?.createCollider(
-      cd.trimesh(p.array, new Uint32Array(indices)).setTranslation(x, y, z),
-    );
-    if (rock && collider) climbable(collider);
+    fixed?.("trimesh", [p.array, g.index?.array], [x, y, z], rock);
     return m;
   }
   const sun = add(new T.DirectionalLight(0xffedce, 3.2), 32, 48, 20);
@@ -44,6 +54,7 @@ export function valley(scene, world, R, textures, quality, state = {}) {
     bottom: -36,
     far: 140,
   });
+  sun.shadow.camera.updateProjectionMatrix();
   sun.shadow.mapSize.set(quality.shadows, quality.shadows);
   sun.shadow.normalBias = 0.035;
   sun.shadow.bias = -0.00015;
@@ -52,26 +63,51 @@ export function valley(scene, world, R, textures, quality, state = {}) {
 
   const updateMountains = highlands(
     scene,
-    world,
-    R,
+    fixed,
     quality,
     textures.mountains ?? textures.land,
-    state,
+    prepared.far,
+    jobs,
   );
-  const land = terrainMesh();
+  const land = unpack(prepared.land);
   const terrain = solid(land, 0, 0, 0, true);
   terrain.castShadow = false;
-  terrain.material = textures.land;
-  terrain.renderOrder = quality.low ? 1 : -2;
-  const updateTerrain = quality.detail < 2 ? terrainLod(land) : null;
+  const grassOnly = textures.land.clone();
+  grassOnly.onBeforeCompile = textures.land.onBeforeCompile;
+  grassOnly.defines = { ...grassOnly.defines, GRASS_ONLY: 1 };
+  if (quality.low) grassOnly.uniforms = textures.land.uniforms;
+  terrain.material = [textures.land, grassOnly];
+  // Opaque foreground props write depth before the terrain's texture and
+  // lighting work. Draw the camp before the mountain tiles and horizon.
+  terrain.renderOrder = 0.5;
+  // At 720p the small batches are faster to submit as-is on the Pi.
+  const cull = !quality.low;
+  let reflectedTerrain = terrain;
+  if (cull) {
+    // Share the original vertex buffers, but keep the reflection's draw range
+    // independent of the primary view and of Rapier's complete index array.
+    terrain.layers.set(mainLayer);
+    const reflectedLand = new T.BufferGeometry();
+    for (const [name, attr] of Object.entries(land.attributes))
+      reflectedLand.setAttribute(name, attr);
+    reflectedTerrain = add(mesh(reflectedLand, terrain.material));
+    reflectedTerrain.layers.set(mirrorLayer);
+    reflectedTerrain.castShadow = false;
+    reflectedTerrain.renderOrder = terrain.renderOrder;
+  }
+  const updateLand = terrainLod(land, {
+    detailed,
+    cull,
+    reflection: cull ? reflectedTerrain.geometry : null,
+  });
   for (const s of [-1, 1])
     for (const x of [true, false])
-      fixed?.createCollider(
-        cd
-          .cuboid(x ? 0.5 : radius, 450, x ? radius : 0.5)
-          .setTranslation(x ? s * radius : 0, 0, x ? 0 : s * radius),
+      fixed?.(
+        "cuboid",
+        [x ? 0.5 : radius, 450, x ? radius : 0.5],
+        [x ? s * radius : 0, 0, x ? 0 : s * radius],
       );
-  crags(scene, fixed, R, textures);
+  crags(scene, fixed, textures, prepared.cliffs);
   solid(station(true), -7, 0, -15);
   solid(station(false), 12, 0, -20);
   solid(station(false), -15, 0, 7);
@@ -84,23 +120,19 @@ export function valley(scene, world, R, textures, quality, state = {}) {
     return item;
   }
   prop("dome-camping-tent", 5.9, -12, -0.55, 1.21);
-  fixed?.createCollider(
-    cd.cuboid(1.48, 0.88, 1.52).setTranslation(5.9, 0.88, -12),
-  );
+  fixed?.("cuboid", [1.48, 0.88, 1.52], [5.9, 0.88, -12]);
   prop("hiking-backpack", -1.69, -2.16, -0.37);
   prop("metal-camping-lantern", -2.48, -2.24, 0.15);
   prop("hiking-backpack", 4.34, -10.65, 0.53, 0.85);
   prop("metal-camping-lantern", 4.85, -10.17);
-  function instances(g, list, shadow = true) {
-    if (quality.low || list.length < 350) return batch(g, list, shadow);
-    for (const group of partition(list, 24).cells.values())
-      batch(g, group, shadow);
-  }
   const vegetation = new T.MeshLambertMaterial({
     vertexColors: true,
     side: T.DoubleSide,
   });
-  function batch(g, list, shadow) {
+  function instances(g, list, shadow = true) {
+    // Pack nearby ground cover together without splitting it into draw calls.
+    const clustered = cull && !shadow && list.length > 450;
+    if (clustered) list = [...partition(list, 5).cells.values()].flat();
     const m = new T.InstancedMesh(
         g,
         quality.low ? textures.coat : vegetation,
@@ -114,10 +146,11 @@ export function valley(scene, world, R, textures, quality, state = {}) {
       dummy.updateMatrix();
       m.setMatrixAt(i, dummy.matrix);
     });
+    if (clustered) m.userData.patchSize = 5;
     m.receiveShadow = true;
     m.castShadow = shadow;
     // Tiny flowers and individual blades only appear in the main view.
-    if (!shadow) m.layers.set(3);
+    if (!shadow) m.layers.set(mainLayer);
     campDetails.add(m);
     return m;
   }
@@ -167,55 +200,32 @@ export function valley(scene, world, R, textures, quality, state = {}) {
       if (distant.every(([u, v]) => (tx - u) ** 2 + (tz - v) ** 2 > 9))
         distant.push([tx, tz, 1 + 0.7 * Math.sin(i + 3) ** 2, a]);
     }
-  const outer = (state.outer ??= streamedCells(
-    [...trees.flat(), ...distant],
-    100,
-    treeCell,
-  ));
-  const activeTrees = (state.trees ??= new Map());
-  let tile = "";
-  function streamTrees(eye) {
-    const key = Math.floor(eye.x / 30) + "," + Math.floor(eye.z / 30);
-    if (tile === key) return;
-    tile = key;
-    const local = new Set(outer.nearby(eye.x, eye.z, 165));
-    for (const tree of local) {
-      const [x, z, s] = tree;
-
-      if (!activeTrees.has(tree))
-        activeTrees.set(
-          tree,
-          world.createCollider(
-            cd
-              .cylinder(3 * s, 0.23 * s)
-              .setTranslation(x, elevation(x, z) + 3 * s, z),
-          ),
-        );
-    }
-    for (const tree of activeTrees.keys()) {
-      if (!local.has(tree)) {
-        world.removeCollider(activeTrees.get(tree), false);
-        activeTrees.delete(tree);
-      }
-    }
-  }
-  const updateForest = forest(outer, rand, elevation, scene, quality);
-  instances(
-    kit((b, p, o, l, add) =>
-      add(
-        new T.IcosahedronGeometry(1, quality.detail).scale(0.98, 0.79, 0.78),
-        0x696d77,
-        0,
-        0.19,
-        0,
-      ),
-    ),
-    rocks,
+  const points = (state.points ??= [...trees.flat(), ...distant]);
+  const outer = (state.outer ??= streamedCells(points, 100, treeCell));
+  const updateForest = forest(
+    outer,
+    rand,
+    elevation,
+    scene,
+    quality,
+    prepared.needles,
   );
-  for (const [x, z, s] of rocks)
-    fixed?.createCollider(
-      cd.ball(0.79 * s).setTranslation(x, ground(x, z) + 0.19 * s, z),
+  if (!detailed)
+    instances(
+      kit((b, p, o, l, add) =>
+        add(
+          new T.IcosahedronGeometry(1, quality.detail).scale(0.98, 0.79, 0.78),
+          0x696d77,
+          0,
+          0.19,
+          0,
+        ),
+      ),
+      rocks,
     );
+  for (const [x, z, s] of rocks)
+    fixed?.("ball", [0.79 * s], [x, ground(x, z) + 0.19 * s, z]);
+  const campRocks = [];
   for (const [x, z, s] of [
     [-4.9, -8, 0.85],
     [3.75, -6, 0.62],
@@ -226,8 +236,13 @@ export function valley(scene, world, R, textures, quality, state = {}) {
     [4, 4, 0.72],
   ]) {
     const y = ground(x, z) + 0.35 * s;
-    prop("mossy-boulder", x, z, x, s).position.y = y;
-    fixed?.createCollider(cd.ball(0.79 * s).setTranslation(x, y, z));
+    if (detailed) campRocks.push([x, z, s, x, 0.35]);
+    else prop("mossy-boulder", x, z, x, s).position.y = y;
+    fixed?.("ball", [0.79 * s], [x, y, z]);
+  }
+  if (detailed) {
+    outcrops(campDetails, rocks, textures.granite, 3);
+    outcrops(campDetails, campRocks, textures.granite, 6);
   }
   const grass = [],
     flowers = [],
@@ -245,46 +260,52 @@ export function valley(scene, world, R, textures, quality, state = {}) {
     if (d < 2.1 && rand() < 0.5) continue;
     const s = 0.33 + rand() ** 2 * 0.72;
     if (rand() < 0.037) flowers.push([x, z, s, a]);
-    else grass.push([x, z, s, rand() * 6]);
+    else if (!detailed) grass.push([x, z, s, rand() * 6]);
   }
   // One tapered triangle per blade, planted at the ground rather than
   // burying the lower half of a rectangular card.
-  const tussock = kit((b, p, o, l, add) => {
-    for (let i = -3; i <= 3; i++) {
-      const blade = new T.BufferGeometry();
-      const height = 0.18 + rand() * 0.19;
-      blade.setAttribute(
-        "position",
-        new T.Float32BufferAttribute(
-          [-0.021, -0.025, 0, 0.021, -0.025, 0, 0.028, height, 0.044],
-          3,
-        ),
+  const tussock =
+    !detailed &&
+    kit((b, p, o, l, add) => {
+      for (let i = -3; i <= 3; i++) {
+        const blade = new T.BufferGeometry();
+        const height = 0.18 + rand() * 0.19;
+        blade.setAttribute(
+          "position",
+          new T.Float32BufferAttribute(
+            [-0.021, -0.025, 0, 0.021, -0.025, 0, 0.028, height, 0.044],
+            3,
+          ),
+        );
+        blade.setAttribute(
+          "uv",
+          new T.Float32BufferAttribute([0, 0, 1, 0, 0.5, 1], 2),
+        );
+        blade.computeVertexNormals();
+        add(
+          blade,
+          [0x69752f, 0x749129, 0x9ca645][(i + 3) % 3],
+          i * 0.056,
+          0,
+          rand() * 0.15,
+          0,
+          rand() * 3,
+          -i * 0.17,
+        );
+      }
+    });
+  if (!detailed) instances(tussock, grass, false);
+  const updateCover = detailed
+    ? meadow(scene, textures.granite, jobs, refresh)
+    : mountainCover(
+        scene,
+        quality,
+        tussock,
+        quality.low ? textures.coat : vegetation,
+        textures.kit["mossy-boulder"],
+        jobs,
+        refresh,
       );
-      blade.setAttribute(
-        "uv",
-        new T.Float32BufferAttribute([0, 0, 1, 0, 0.5, 1], 2),
-      );
-      blade.computeVertexNormals();
-      add(
-        blade,
-        [0x69752f, 0x749129, 0x9ca645][(i + 3) % 3],
-        i * 0.056,
-        0,
-        rand() * 0.15,
-        0,
-        rand() * 3,
-        -i * 0.17,
-      );
-    }
-  });
-  instances(tussock, grass, false);
-  const updateCover = mountainCover(
-    scene,
-    quality,
-    tussock,
-    quality.low ? textures.coat : vegetation,
-    textures.kit["mossy-boulder"],
-  );
   instances(
     kit((b, p) => {
       p(0x417337, 0, 0.18, 0, 0.012, 0.39);
@@ -294,11 +315,19 @@ export function valley(scene, world, R, textures, quality, state = {}) {
     flowers,
     false,
   );
-  instances(
-    kit((b, p) => p(0xaf814e, 0, 0.006, 0, 0.072, 0.028, 0.052, 5)),
-    gravel,
-    false,
-  );
+  if (detailed) {
+    const chips = instances(
+      boulder(5, 0).scale(0.065, 0.024, 0.052),
+      gravel,
+      false,
+    );
+    chips.material = textures.granite;
+  } else
+    instances(
+      kit((b, p) => p(0xaf814e, 0, 0.006, 0, 0.072, 0.028, 0.052, 5)),
+      gravel,
+      false,
+    );
   const mirror = add(
     new Reflector(new T.PlaneGeometry(7, 3.8), {
       textureWidth: quality.mirror,
@@ -334,12 +363,13 @@ export function valley(scene, world, R, textures, quality, state = {}) {
         right = 0,
         top = 0;
       target.scissorTest = false;
+      target.viewport.set(0, 0, target.width, target.height);
       for (let i = 0; i < corners.count; i++) {
         point
           .fromBufferAttribute(corners, i)
           .applyMatrix4(mirror.matrixWorld)
           .project(camera);
-        if (point.z < -1 || point.z > 1) return;
+        if (point.z < -1 || point.z > 1) return true;
         const u = 0.5 - 0.5 * point.x,
           v = 0.5 + 0.5 * point.y;
         left = Math.min(left, u);
@@ -351,8 +381,11 @@ export function valley(scene, world, R, textures, quality, state = {}) {
       const y = Math.max(0, Math.floor(target.height * bottom) - 2);
       const w = Math.min(target.width, Math.ceil(target.width * right) + 2) - x;
       const h = Math.min(target.height, Math.ceil(target.height * top) + 2) - y;
-      target.scissor.set(x, y, Math.max(0, w), Math.max(0, h));
+      if (w <= 0 || h <= 0) return false;
+      target.scissor.set(x, y, w, h);
+      target.viewport.copy(target.scissor);
       target.scissorTest = true;
+      return true;
     }
     let last = -Infinity,
       skip = 0;
@@ -360,33 +393,56 @@ export function valley(scene, world, R, textures, quality, state = {}) {
       const now = performance.now();
       if (skip-- > 0 || now - last < (quality.low ? 50 : 33)) return;
       skip = quality.detail === 1 ? 2 : 1;
-      crop(camera);
+      const reflection = mirror.getReflectionCamera?.(camera) ?? mirror.camera;
+      reflection.layers.set(0);
+      reflection.layers.enable(2);
+      reflection.layers.enable(mirrorLayer);
+      if (!crop(camera)) return;
       last = now;
-      reflect.call(this, renderer, scene, camera);
+      // The main render just updated the entire world, including animated
+      // skeletons. The separate virtual camera still updates normally.
+      const autoUpdate = scene.matrixWorldAutoUpdate;
+      scene.matrixWorldAutoUpdate = false;
+      try {
+        reflect.call(this, renderer, scene, camera);
+      } finally {
+        scene.matrixWorldAutoUpdate = autoUpdate;
+      }
     };
   }
-  mirror.camera.layers.enable(2);
+
   mirror.rotation.y = Math.PI;
   add(mesh(kit((b) => b(0x1d343a, 0, 2, 9.12, 7.3, 4, 0.2))));
-  fixed?.createCollider(cd.cuboid(3.65, 2, 0.15).setTranslation(0, 2, 9.12));
+  fixed?.("cuboid", [3.65, 2, 0.15], [0, 2, 9.12]);
   scene.fog.density = 0.00115;
   const offset = V(32, 48, 20);
   let shadowTime = -1,
     shadowFrame = 0;
   sun.shadow.autoUpdate = false;
+  const centre = V();
+  if (cull)
+    instanceVisibility(scene, sun, (main, frustum, reuse) => {
+      if (terrain.visible) updateLand(centre, frustum, reuse, main);
+    });
+  const prepareView = scene.onBeforeRender;
+  scene.onBeforeRender = function (renderer, scene, camera, target) {
+    if (target === mirror.getRenderTarget() && target.scissorTest)
+      cropReflection(camera, target);
+    prepareView.call(this, renderer, scene, camera, target);
+  };
   state.ready = true;
-  return (t, eye) => {
+  function animate(t, eye) {
     campDetails.visible =
       eye.x ** 2 + eye.z ** 2 < (quality.low ? 265 : 510) ** 2;
-    terrain.visible =
+    reflectedTerrain.visible = terrain.visible =
       Math.max(Math.abs(eye.x), Math.abs(eye.z)) <
       (quality.detail === 2 ? 2100 : 1550);
     updateMountains(eye);
-    streamTrees(eye);
 
-    updateTerrain?.(eye);
+    if (cull) centre.copy(eye);
+    else updateLand(eye);
     updateForest(eye);
-    updateCover(eye);
+    updateCover(eye, t);
     mirror.visible = eye.distanceTo
       ? eye.distanceTo(mirror.position) < 48
       : Math.hypot(eye.x, eye.z - 9) < 48;
@@ -404,73 +460,7 @@ export function valley(scene, world, R, textures, quality, state = {}) {
       sun.position.copy(eye).add(offset);
       sun.shadow.needsUpdate = true;
     }
-  };
-}
-
-// Retain a small patch of world-anchored ground cover around the hiker.
-// Positions are seeded per cell, so crossing cells never reshuffles a meadow.
-function mountainCover(scene, quality, grass, paint, rock) {
-  const level = quality.detail,
-    count = [38, 108, 236][level];
-  const patches = streamedCells([], 10, (x, z, rand) => {
-    const points = [];
-    for (let i = 0; i < count; i++) {
-      const a = x + rand() * 10,
-        b = z + rand() * 10;
-      if (Math.max(Math.abs(a), Math.abs(b)) < 175) continue;
-      const h = elevation(a, b);
-      const stone = i === 0;
-      if (
-        h > 136 ||
-        (!stone && Math.sin(a * 0.84) + Math.cos(b * 0.75) < -0.54)
-      )
-        continue;
-      points.push([
-        a,
-        b,
-        stone ? 0.12 + rand() * 0.23 : 0.38 + rand() * 0.82,
-        rand() * 6.28,
-        h,
-        stone,
-      ]);
-    }
-    return points;
-  });
-  const reach = [14, 20, 24][level];
-  const cover = new T.InstancedMesh(grass, paint, count * 36);
-  // Reuse the boulder texture and geometry for small stones.
-  const pebbles = new T.InstancedMesh(rock.geometry, rock.material, 36);
-  const batches = [cover, pebbles];
-  for (const m of batches) {
-    m.frustumCulled = false;
-    m.receiveShadow = true;
-    m.layers.set(3);
-    scene.add(m);
   }
-  const pose = new T.Object3D();
-  let last = "";
-  return (eye) => {
-    const x = Math.round(eye.x / 6) * 6,
-      z = Math.round(eye.z / 6) * 6,
-      key = x + "," + z;
-    if (key === last) return;
-    last = key;
-    for (const m of batches) m.count = 0;
-    if (Math.max(Math.abs(x), Math.abs(z)) > 145 && eye.y < 175)
-      for (const [a, b, size, angle, h, stone] of patches.nearby(x, z, reach)) {
-        pose.position.set(a, h, b);
-        pose.rotation.y = angle;
-        pose.scale.setScalar(size);
-        pose.updateMatrix();
-        const m = stone ? pebbles : cover;
-        m.setMatrixAt(m.count++, pose.matrix);
-      }
-    for (const m of batches) {
-      m.visible = !!m.count;
-      if (!m.visible) continue;
-      m.instanceMatrix.clearUpdateRanges();
-      m.instanceMatrix.addUpdateRange(0, m.count * 16);
-      m.instanceMatrix.needsUpdate = true;
-    }
-  };
+  animate.preload = updateMountains.preload;
+  return animate;
 }

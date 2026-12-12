@@ -25,6 +25,18 @@ try {
     );
   await p.goto(server.resolvedUrls.local[0]);
   await p.waitForSelector("#play:enabled", { timeout: 120000 });
+  const cores = await p.evaluate(() => navigator.hardwareConcurrency);
+  const workers = await Promise.all(
+    p.workers().map((worker) => worker.evaluate(() => self.name)),
+  );
+  assert.equal(
+    workers.filter((name) => name === "Simulation").length,
+    Number(cores > 1),
+  );
+  const sceneryCount = workers.filter((name) => name === "Scenery").length;
+  assert.ok(sceneryCount <= Math.max(0, cores - 2));
+  assert.ok(sceneryCount >= Math.min(2, Math.max(0, cores - 2)));
+  console.log("Logical CPUs", cores, "active game workers", workers);
   assert.equal(await p.locator("#play").textContent(), "Explore");
   await p.click("#graphics");
   assert.deepEqual(await p.locator("#presets button").allTextContents(), [

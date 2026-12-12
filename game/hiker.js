@@ -77,11 +77,21 @@ export function rig(scene, { scene: model, animations }, quality) {
     if (Math.max(p.getY(a), p.getY(b), p.getY(c)) < 1.46) indices.push(a, b, c);
   }
   geo.setIndex(indices);
-  const torso = new T.SkinnedMesh(geo, body.material);
+  // Only the eye view fades. Keep the chase and mirror material opaque,
+  // and share the compact rig's live bone buffer rather than cloning it.
+  const eyeMaterial = body.material.clone();
+  if (quality.low)
+    eyeMaterial.uniforms = {
+      ...body.material.uniforms,
+      opacity: { value: 1 },
+    };
+  eyeMaterial.transparent = true;
+  eyeMaterial.forceSinglePass = true;
+  const torso = new T.SkinnedMesh(geo, eyeMaterial);
   torso.bind(body.skeleton, body.bindMatrix);
   torso.layers.set(1);
   torso.frustumCulled = false;
-  torso.castShadow = torso.receiveShadow = true;
+  torso.receiveShadow = true;
   body.parent.add(torso);
   const contacts = new T.InstancedMesh(
     new T.PlaneGeometry(0.56, 0.75).rotateX(-Math.PI / 2),
@@ -116,8 +126,18 @@ export function rig(scene, { scene: model, animations }, quality) {
     const { player, crouched, velocity, stride, climb, grounded } = motion;
     const pos = player.translation();
     contacts.count = 0;
-    torso.visible =
-      !quality.low || pitch < -0.18 || climb.active || carrying || crouched;
+    // Swinging sleeves and the crouched chest can cross the near plane.
+    // Reveal the body by gaze alone, independent of stride and head bob.
+    const reveal = climb.active
+      ? 1
+      : carrying && !crouched
+        ? blend(-pitch, 0.18, 0.45)
+        : blend(-pitch, 0.84, 1.05);
+    eyeMaterial.opacity = reveal;
+    if (quality.low) eyeMaterial.uniforms.opacity.value = reveal;
+    // The sun sees the full character on layer 2, even in first person.
+    torso.visible = reveal > 0;
+    eyeMaterial.colorWrite = eyeMaterial.depthWrite = reveal > 0;
 
     root.position.setScalar(0);
     root.rotation.set(0, 0, 0);

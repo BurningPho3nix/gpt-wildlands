@@ -80,14 +80,18 @@ Open **Graphics** from the start or pause menu. Choose a preset, wait for the pr
 | Preset | Target hardware | Maximum rendered pixels at 16:9 | Rendering |
 | --- | --- | --- | --- |
 | potato | Raspberry Pi 5 | 1280 × 720 | Fixed pixel budget, simplified lighting, nearby foliage, terrain LOD |
-| normal | AMD laptop | 1600 × 900 | Adaptive scale, 1024 shadow map, normal maps, layered fir branches |
+| normal | AMD laptop | 1920 × 1080 | Adaptive scale, 1024 shadow map, normal maps, layered fir branches |
 | get wrecked | Gaming PC | 2560 × 1440 | Adaptive scale, 3072 shadow map, denser vegetation, higher resolution reflections |
 
 The two adaptive modes can reduce each dimension to 80% of its starting size. Menus and text render at browser resolution. Actual performance depends on the GPU, driver, browser and scene.
 
 ## Development
 
-Three.js renders the scene. Rapier simulates movement, contacts and cargo at 60 ticks per second. The meshes in `game/models.js`, `game/crags.js`, and `game/forest.js` are generated in JavaScript. The previous Blender export script is historical and is not part of this build.
+Three.js renders the scene on the main thread, which also handles input, sound and the interface. A dedicated Web Worker runs Rapier at 60 ticks per second and handles movement, climbing, collision queries, cargo and wildlife behavior. Rendering uses the most recent completed simulation state. The game sends at most one movement update at a time.
+
+The remaining logical CPUs reported by the browser supply a pool of workers for landscape generation. They build the horizon in parallel strips, prepare cliff geometry, paint fir needles, generate grass and stones and preload mountain tiles just beyond the visible area. They transfer typed arrays to the renderer. Extra workers retire after a burst. On a four-core Pi this allows one simulation worker and two scenery workers alongside the main thread. The browser and OS schedule the threads. A single-core device or a browser that blocks worker startup runs the same jobs locally.
+
+The meshes in `game/models.js`, `game/crags.js`, and `game/forest.js` are generated in JavaScript. The previous Blender export script is historical and is not part of this build.
 
 ```sh
 npm test
@@ -102,11 +106,26 @@ The save test closes and relaunches Chromium using a temporary profile. It also 
 
 The optional CMake wrapper also runs the npm build after dependency installation. Serve the contents of `dist/` over HTTP. Browser tests capture screenshots there. Use `V3D=1 npm run test:browser` on a Linux Pi desktop to exercise all presets with ANGLE GLES.
 
-For a short 720p GPU throughput sample on Linux with X11 or Xwayland, run `npm run benchmark`. Set `ROUTES=1` for additional third-person, climbing, summit and mirror measurements. Add `OUTER=1` to include Juniper hill, Granite crown and Fir shoulder. The harness uses Playwright Chromium with frame limiting and vsync disabled. It counts completed WebGL fences, reports the actual render size each second and captures each scene after sampling. These throughput measurements can differ from displayed frame rates. Run the same routes on the target hardware after building with `ROUTES=1 node tests/benchmark.mjs normal` or `ROUTES=1 node tests/benchmark.mjs "get wrecked"`. These use 1600 × 900 and 2560 × 1440 viewports respectively.
+### Performance checks
+
+Run `npm run benchmark` for a 720p walk on Linux with X11 or Xwayland. The harness disables frame limiting and vsync in Playwright Chromium, counts completed WebGL fences, reports the actual render size each second and captures each scene after sampling. It lists active workers and reports main-thread CPU time per completed frame. Throughput can differ from displayed frame rates.
+
+After building, use these options with any preset.
+
+| Command | Measurement |
+| --- | --- |
+| `SINGLE_THREAD=1 node tests/benchmark.mjs potato` | Runs the game without workers by reporting one logical CPU. Browser and GPU scheduling stay unchanged. |
+| `GPU_STATS=1 node tests/benchmark.mjs normal` | Counts draw calls and triangles per submitted frame. Also reports GPU milliseconds if WebGL timer queries are available. Profiling adds overhead, so compare runs using the same options. |
+| `ROUTES=1 node tests/benchmark.mjs normal` | Adds third-person, climbing, summit and mirror routes at a 1920 × 1080 viewport. |
+| `ROUTES=1 OUTER=1 node tests/benchmark.mjs "get wrecked"` | Includes Juniper hill, Granite crown and Fir shoulder at a 2560 × 1440 viewport. |
 
 When testing on a Pi, the rough 5× laptop and 20× desktop assumptions translate to 12 and 3 measured FPS respectively for a projected 60 FPS. Compare the reported render sizes too, as adaptive modes can shrink on slower hardware. These projections do not measure performance on other GPUs.
 
-On potato, skeletal animation uses vertex uniforms. The camp mirror refreshes at up to 20 Hz on potato and 30 Hz on the other profiles independently of the main view. The mirror, terrain, tree and character render paths all retain the same gameplay collision geometry as the other profiles.
+On potato, the renderer submits small scenery batches directly and updates the terrain mesh when the hiker crosses a detail boundary. On normal and get wrecked, it tests 30 m terrain patches and packs visible trees, rocks and ground cover into instance buffers. The main view includes an extra 1.5 m around its edges so small steps can reuse the same lists. Turning, zooming and resizing refresh the view. The mirror and sun use separate lists so an offscreen tree can still cast a shadow or appear in the mirror. These optimizations leave collision geometry and scenery density unchanged.
+
+Each 30 m camp terrain patch caches its triangles for grass and mixed surfaces. A change in the hiker’s position rebuilds only patches whose detail or edge stitching changes. The main view and mirror share those triangles and keep separate lists of visible patches. The mirror camera narrows its view to the glass while keeping the same pixel density. The mirror refreshes at up to 20 Hz on potato and 30 Hz on the other presets.
+
+On potato, skeletal animation uses vertex uniforms. All presets use the same gameplay collision geometry.
 
 ## World streaming
 
@@ -128,7 +147,7 @@ The game scatters residents across the region using elevation and tree cover. Ne
 
 The walking rigs plant each foot in world space and adapt to the slope. Hares use a separate bounding gait with animated ears, paws and haunches. Animals beyond 32 metres use lighter meshes and less frequent poses. Run `node tests/portraits.mjs` after building to capture all six species at each detail level. Set `WALK=1` to capture a side view at 30 frames per second, then run `ffmpeg -framerate 30 -i dist/walk%d.jpg -pix_fmt yuv420p dist/walk.mp4` to review the animals in motion.
 
-The procedural conifers use a shared needle texture for layered branches and distant silhouettes.
+The procedural conifers use a shared needle texture for layered branches and distant silhouettes. On **get wrecked**, the trees have flared trunks, furrowed bark and drooping sprays with varied needle colours. Grass grows in seeded patches along the trail and across the foothills, thinning above the tree line. Nearby blades curve in the breeze. The boulders use fractured shapes, granite normal maps, patches of moss and loose chips. Climbing surfaces and collisions stay the same across presets.
 
 ## Asset credits
 

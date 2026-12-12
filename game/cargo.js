@@ -1,18 +1,11 @@
 import R from "@dimforge/rapier3d-compat";
-import { mesh, V, cargo } from "./models.js";
+import { V } from "./models.js";
+import { cargoSites, cargoMesh } from "./cargo-view.js";
 export function placeCargo(world, scene, textures) {
   const rd = R.RigidBodyDesc,
     cd = R.ColliderDesc;
   const crates = new Map();
-  for (const [x, z, y, ball] of [
-    [-2, -3, 0.5],
-    [-3.1, -3, 0.5],
-    [-3.1, -3, 1.4],
-    [-2, -3, 1.4, true],
-    [1.55, -2.8, 0.58, true],
-    [-4.2, -14, 5.6],
-    [10, -15, 0.6, true],
-  ]) {
+  for (const [x, z, y, ball] of cargoSites) {
     const start = V(x, y, z),
       body = world.createRigidBody(
         rd
@@ -27,8 +20,8 @@ export function placeCargo(world, scene, textures) {
         .setMass(ball ? 3 : 12),
       body,
     );
-    const obj = cargoMesh(ball, textures);
-    scene.add(obj);
+    const obj = scene && cargoMesh(ball, textures);
+    scene?.add(obj);
     crates.set(body, { start, obj, ball });
   }
   return crates;
@@ -58,11 +51,4 @@ export function carry(held, eye, direction, velocity) {
   if (offset.length() > 3) return false;
   held.setLinvel(offset.multiplyScalar(13).add(velocity), true);
   return true;
-}
-
-export function cargoMesh(ball, textures) {
-  const supply = textures.kit?.["sci-fi-supply-crate"];
-  return !ball && supply
-    ? mesh(supply.geometry, supply.material)
-    : mesh(cargo(ball, textures.low), ball ? textures.rubber : textures.crate);
 }

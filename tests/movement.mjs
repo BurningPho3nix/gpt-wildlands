@@ -1,3 +1,4 @@
+import { sceneryPool, workerBudget } from "../game/workers.js";
 import { species } from "../game/species.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -113,13 +114,7 @@ import {
 } from "../game/highlands.js";
 test("mountain landings and traversable connection across the old boundary", () => {
   const world = new R.World(V(0, -16, 0));
-  const stream = terrainStream(
-    new Scene(),
-    world,
-    R,
-    { detail: 0 },
-    new MeshStandardMaterial(),
-  );
+  const stream = terrainContacts(world);
   for (const g of [terrainMesh()])
     world.createCollider(
       R.ColliderDesc.trimesh(
@@ -185,7 +180,26 @@ test("all four valley borders match mountain height, UVs, colour and normal", ()
         }
       }
 });
-import { wildlife } from "../game/wildlife.js";
+import { wildlifeSimulation } from "../game/wildlife.js";
+import { wildlifeView } from "../game/wildlife-view.js";
+function wildlife(scene, world, kit) {
+  const herd = wildlifeSimulation(world),
+    view = wildlifeView(scene, kit);
+  function reset(visitor = V(), saved) {
+    herd.reset(visitor, saved);
+    view.paint(herd.poses(), visitor, true);
+  }
+  reset();
+  return {
+    reset,
+    snapshot: herd.snapshot,
+    reskin: view.reskin,
+    step(dt, visitor = V()) {
+      herd.step(dt, visitor);
+      view.paint(herd.poses(), visitor);
+    },
+  };
+}
 
 test("wildlife gives a nearby hiker space and resets", () => {
   const scene = new Scene(),
@@ -353,7 +367,8 @@ test("front and hind shins retain their length through each stride", () => {
   }
 });
 import { climbable } from "../game/climbing.js";
-import { crags } from "../game/crags.js";
+import { crags, cragGeometry, cragSites } from "../game/crags.js";
+import { installShapes, terrainContacts } from "../game/contacts.js";
 function wallTest() {
   const env = setup();
   const wall = env.w.createCollider(
@@ -403,7 +418,14 @@ test("climb the actual Meadow crag and lookout ladder", () => {
     [-9.3, 0, -8, 5],
   ]) {
     const { w, tick, motion } = setup();
-    crags(new Scene(), w, R, {});
+    const shapes = [];
+    crags(
+      new Scene(),
+      (...shape) => shapes.push(shape),
+      {},
+      cragSites.map((site) => cragGeometry(site, false)),
+    );
+    installShapes(w, shapes);
     const v = station(true).attributes.position;
     w.createCollider(
       R.ColliderDesc.trimesh(
@@ -469,7 +491,11 @@ test("the full hiker and first-person body share a moving skeleton on every pres
       Uint8Array.from(bytes).buffer,
       "",
     );
-    const avatar = rig(new Scene(), gltf, { detail, low: !detail });
+    const avatar = rig(new Scene(), gltf, {
+      detail,
+      low: !detail,
+      shadows: !!detail,
+    });
     const meshes = [];
     avatar.root.traverse((node) => {
       if (node.isSkinnedMesh) meshes.push(node);
@@ -477,6 +503,14 @@ test("the full hiker and first-person body share a moving skeleton on every pres
     assert.equal(meshes.length, 2);
     assert.equal(meshes[0].skeleton, meshes[1].skeleton);
     assert.notEqual(meshes[0].layers.mask, meshes[1].layers.mask);
+    const eyeMesh = meshes.find((mesh) => mesh.layers.isEnabled(1));
+    const fullMesh = meshes.find((mesh) => mesh.layers.isEnabled(2));
+    assert.notEqual(eyeMesh.material, fullMesh.material);
+    if (!detail)
+      assert.equal(
+        eyeMesh.material.uniforms.joints.value,
+        fullMesh.material.uniforms.joints.value,
+      );
     const { motion, tick, wall, w } = wallTest();
     const position = (name) =>
       avatar.root.getObjectByName(name).getWorldPosition(V());
@@ -493,6 +527,7 @@ test("the full hiker and first-person body share a moving skeleton on every pres
     tick(25, "KeyW", "KeyF");
     pose();
     assert.ok(motion.climbing);
+    assert.equal(eyeMesh.material.opacity, 1);
     assert.ok(position("RightHand").y > position("Hips").y + 0.2);
     const before = position("LeftHand");
     pose();
@@ -508,6 +543,28 @@ test("the full hiker and first-person body share a moving skeleton on every pres
         position("LeftFoot").z - motion.player.translation().z - offset,
       ) > 0.08,
     );
+    for (const extra of [[], ["ShiftLeft"], ["KeyC"]]) {
+      for (let frame = 0; frame < 48; frame++) {
+        tick(1, "KeyS", ...extra);
+        avatar.pose(motion, 0, frame % 2 ? 0 : -0.5, frame / 60, false);
+        assert.equal(eyeMesh.material.colorWrite, false);
+        assert.equal(eyeMesh.visible, false);
+        assert.equal(eyeMesh.material.depthWrite, false);
+        assert.equal(fullMesh.material.opacity, 1);
+        assert.equal(fullMesh.material.colorWrite, true);
+        assert.equal(fullMesh.visible, true);
+      }
+      avatar.pose(motion, 0, -0.95, 1, false);
+      assert.ok(eyeMesh.material.opacity > 0 && eyeMesh.material.opacity < 1);
+      avatar.pose(motion, 0, -1.4, 1, false);
+      assert.ok(
+        eyeMesh.visible &&
+          eyeMesh.material.colorWrite &&
+          eyeMesh.material.depthWrite,
+      );
+      assert.equal(eyeMesh.material.opacity, 1);
+      if (!detail) assert.equal(eyeMesh.material.uniforms.opacity.value, 1);
+    }
     w.free();
   }
 });
@@ -743,11 +800,10 @@ test("terrain remains bounded and solid across tile seams and at all four corner
     scene = new Scene();
   const stream = terrainStream(
     scene,
-    world,
-    R,
     { detail: 0 },
     new MeshStandardMaterial(),
   );
+  const contacts = terrainContacts(world);
   const points = [
     [0, 0],
     [1199, 395],
@@ -762,6 +818,7 @@ test("terrain remains bounded and solid across tile seams and at all four corner
     for (const t of [-1, 1]) points.push([s * (radius - 2), t * (radius - 2)]);
   for (const [x, z] of points) {
     stream({ x, z });
+    contacts({ x, z });
     world.step();
     assert.ok(world.colliders.len() <= 4);
     assert.ok(scene.children.length <= 9);
@@ -870,12 +927,10 @@ test("rebuilding the terrain view reuses the collision tiles under the hiker", (
   for (const detail of [0, 1, 2, 0]) {
     const update = terrainStream(
       new Scene(),
-      world,
-      R,
       { detail },
       new MeshStandardMaterial(),
-      colliders,
     );
+    terrainContacts(world, colliders)({ x: 3421, z: -2230 });
     update({ x: 3421, z: -2230 });
     world.step();
     original ??= new Map(colliders);
@@ -1066,5 +1121,448 @@ test("portable saves carry the survey including the final partial page and repla
     { pages: [[-1, valid.pages[0][1]]] },
   ]) {
     assert.throws(() => decodeSave(JSON.stringify({ ...valid, ...bad })));
+  }
+});
+
+import { spruceCrown } from "../game/forest.js";
+import { boulder, meadow, meadowCell, meadowTuft } from "../game/understory.js";
+import { column, weatherGranite } from "../game/crags.js";
+
+test("detailed foliage and granite have complete geometry and retain the climb surface", () => {
+  let seed = 942;
+  const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const crown = spruceCrown(26, rand, true);
+  const mid = spruceCrown(15, rand, false);
+  const granite = column(7, 4, 6, 0.3);
+  const face = granite.attributes.position.array.slice();
+  weatherGranite(granite, 0.3);
+  assert.deepEqual(granite.attributes.position.array, face);
+  assert.ok(crown.index.count > mid.index.count);
+  assert.ok(crown.index.count / 3 < 3200);
+  for (const g of [
+    crown,
+    mid,
+    granite,
+    boulder(1),
+    boulder(3.1),
+    meadowTuft(true),
+    meadowTuft(false),
+  ]) {
+    for (const a of Object.values(g.attributes)) {
+      assert.equal(a.count, g.attributes.position.count);
+      assert.ok(a.array.every(Number.isFinite));
+    }
+    if (g.index)
+      assert.ok(g.index.array.every((i) => i < g.attributes.position.count));
+  }
+  assert.notDeepEqual(
+    boulder(1).attributes.position.array,
+    boulder(3.1).attributes.position.array,
+  );
+});
+
+test("detailed meadow follows the terrain from camp to foothills and avoids trails and snow", async () => {
+  const cells = streamedCells([], 10, meadowCell, 60);
+  const camp = [...cells.nearby(0, 0, 10)];
+  const hill = [...cells.nearby(-2820, -2350, 10)];
+  assert.ok(hill.length > 1200);
+  assert.ok(camp.length > 900);
+  for (const [x, z, , , y] of camp) {
+    assert.ok(Math.abs(x - trail(z)) >= 1.6);
+    assert.equal(y, elevation(x, z));
+  }
+  for (const [, , , , y, stone] of cells.nearby(40, -660, 10)) {
+    assert.ok(y > 149 && stone);
+  }
+  const scene = new Scene();
+  const update = meadow(scene, new MeshStandardMaterial(), sceneryPool(0));
+  await update(V(0, 1, 0), 0);
+  const [near, far, stones] = scene.children;
+  assert.ok(near.count > 900 && far.count > 6000 && stones.count > 0);
+  const original = near.instanceMatrix.array.slice(0, near.count * 16);
+  await update(V(40, 290, -660), 1);
+  assert.equal(near.count + far.count, 0);
+  await update(V(-2820, 100, -2350), 2);
+  assert.ok(near.count > 1500);
+  await update(V(0, 1, 0), 3);
+  assert.deepEqual(
+    near.instanceMatrix.array.slice(0, near.count * 16),
+    original,
+  );
+  for (const m of scene.children) assert.ok(m.count < m.instanceMatrix.count);
+});
+
+import {
+  mountainShape,
+  horizonRows,
+  horizonStrip,
+  joinHorizon,
+} from "../game/highlands.js";
+import { unpack as unpackGeometry } from "../game/geometry.js";
+test("worker terrain agrees with the collision mesh and has seamless horizon strips", async () => {
+  const local = sceneryPool(0);
+  const blocked = sceneryPool(2, () => {
+    throw Error("Worker disabled");
+  });
+  for (const [x, z] of [
+    [-250, 0],
+    [0, 0],
+    [4750, -5000],
+    [-3000, -2500],
+  ]) {
+    const data = await blocked("tile", x, z);
+    const g = unpackGeometry(structuredClone(data));
+    const [positions, indices] = mountainShape(x, z);
+    assert.deepEqual(g.attributes.position.array, positions);
+    assert.deepEqual(new Uint32Array(g.index.array), indices);
+    assert.deepEqual(data, await local("tile", x, z));
+  }
+  const split = joinHorizon([
+    horizonStrip(0, 92),
+    horizonStrip(92, horizonRows - 92),
+  ]);
+  const full = unpackGeometry(horizonStrip(0, horizonRows));
+  for (const [name, attribute] of Object.entries(full.attributes))
+    assert.deepEqual(split.attributes[name].array, attribute.array);
+});
+
+test("scenery pool assigns one job per spare thread and recovers from worker failure", async () => {
+  assert.deepEqual(
+    [undefined, 1, 2, 4, 8, 24].map(workerBudget),
+    [0, 0, 1, 3, 7, 23],
+  );
+  const tasks = [];
+  let created = 0;
+  const jobs = sceneryPool(2, () => {
+    created++;
+    return {
+      postMessage(task) {
+        tasks.push([this, task]);
+      },
+      terminate() {
+        this.closed = true;
+      },
+    };
+  });
+  const result = Promise.all([0, 250, 500].map((x) => jobs("tile", x, 0)));
+  assert.equal(created, 2);
+  assert.equal(tasks.length, 2);
+  for (let i = 0; i < 2; i++) {
+    const [worker] = tasks[i];
+    worker.onerror({ preventDefault() {} });
+    assert.ok(worker.closed);
+  }
+  const items = await result;
+  assert.equal(created, 2);
+  assert.deepEqual(
+    items.map((item) => item.attributes.position[0][0]),
+    [0, 250, 500],
+  );
+});
+
+test("late grass jobs cannot overwrite the latest destination", async () => {
+  const requests = [];
+  const scene = new Scene();
+  const update = meadow(
+    scene,
+    new MeshStandardMaterial(),
+    () => new Promise((resolve) => requests.push(resolve)),
+  );
+  const old = update(V(0, 0, 0), 0);
+  const current = update(V(150, 0, -30), 1);
+  const data = (n) => [
+    new Float32Array(16 * n),
+    new Float32Array(0),
+    new Float32Array(0),
+  ];
+  requests[1](data(2));
+  await current;
+  requests[0](data(1));
+  await old;
+  assert.equal(scene.children[0].count, 2);
+});
+
+import {
+  BoxGeometry,
+  Color,
+  DirectionalLight,
+  Frustum,
+  InstancedMesh,
+  PerspectiveCamera,
+} from "three";
+import {
+  cropReflection,
+  instanceVisibility,
+  mainLayer,
+  mirrorLayer,
+  shadowLayer,
+} from "../game/visibility.js";
+import { terrainLod } from "../game/compact.js";
+
+test("main camera, shadows and reflection keep independent visible lists and instance colours", () => {
+  for (const castShadow of [false, true]) {
+    const scene = new Scene(),
+      sun = new DirectionalLight();
+    sun.castShadow = castShadow;
+    sun.position.set(0, 20, 0);
+    sun.shadow.needsUpdate = true;
+    const source = new InstancedMesh(
+      new BoxGeometry(1, 1, 1),
+      new MeshLambertMaterial(),
+      30,
+    );
+    source.castShadow = true;
+    source.count = 3;
+    source.setMatrixAt(0, new Matrix4().makeTranslation(0, 0, -4));
+    source.setMatrixAt(1, new Matrix4().makeTranslation(0, 0, 4));
+    source.setMatrixAt(2, new Matrix4().makeTranslation(80, 0, 0));
+    source.setColorAt(0, new Color(1, 0, 0));
+    source.setColorAt(1, new Color(0, 0, 1));
+    scene.add(sun, sun.target, source);
+    instanceVisibility(scene, sun);
+    const camera = new PerspectiveCamera(65, 1, 0.05, 100);
+    function draw(layer, angle) {
+      camera.layers.set(layer);
+      camera.rotation.y = angle;
+      scene.updateMatrixWorld();
+      camera.updateMatrixWorld();
+      scene.onBeforeRender(null, scene, camera);
+      return scene.children.find(
+        (o) => o.isInstancedMesh && o.layers.isEnabled(layer),
+      );
+    }
+    const front = draw(mainLayer, 0);
+    const version = front.instanceMatrix.version;
+    assert.equal(front.count, 1);
+    assert.equal(front.instanceMatrix.array[14], -4);
+    assert.equal(front.instanceColor.array[0], 1);
+    draw(mainLayer, 0);
+    assert.equal(front.instanceMatrix.version, version);
+    const reflected = draw(mirrorLayer, Math.PI);
+    assert.equal(reflected.count, 1);
+    assert.equal(reflected.instanceColor.array[2], 1);
+    assert.equal(reflected.instanceMatrix.array[14], 4);
+    assert.equal(front.instanceMatrix.array[14], -4);
+    const shadow = scene.children.find(
+      (o) => o.isInstancedMesh && o.layers.isEnabled(shadowLayer),
+    );
+    if (castShadow) assert.equal(shadow.count, 2);
+    else assert.equal(shadow, undefined);
+    source.setMatrixAt(0, new Matrix4().makeTranslation(0, 0, -7));
+    source.instanceMatrix.needsUpdate = true;
+    draw(mainLayer, 0);
+    assert.equal(front.instanceMatrix.array[14], -7);
+    camera.position.x = 1;
+    draw(mainLayer, 0);
+    assert.equal(front.count, 1);
+    camera.position.x = 80;
+    draw(mainLayer, 0);
+    assert.equal(front.instanceMatrix.array[12], 80);
+    camera.position.x = 0;
+    draw(mainLayer, Math.PI);
+    assert.equal(front.instanceMatrix.array[14], 4);
+    source.count = 0;
+    draw(mainLayer, 0);
+    assert.equal(front.visible, false);
+  }
+});
+
+test("camp terrain culling keeps every visible triangle and leaves physics untouched", () => {
+  for (const detailed of [false, true]) {
+    const land = terrainMesh(),
+      original = land.index,
+      copy = original.array.slice();
+    const update = terrainLod(land, { detailed });
+    const camera = new PerspectiveCamera(70, 1.77, 0.055, 4100);
+    const full = new Frustum();
+    const eye = V(0, 1.7, 0);
+    update(eye, { intersectsBox: () => true });
+    const all = land.index.array.slice(0, land.drawRange.count);
+    if (detailed) assert.equal(all.length, copy.length);
+    for (const angle of [0, 1.23, Math.PI]) {
+      camera.position.copy(eye);
+      camera.rotation.y = angle;
+      camera.updateMatrixWorld();
+      full.setFromProjectionMatrix(
+        new Matrix4().multiplyMatrices(
+          camera.projectionMatrix,
+          camera.matrixWorldInverse,
+        ),
+      );
+      update(eye, full);
+      assert.ok(
+        land.drawRange.count > 0 && land.drawRange.count < all.length * 0.65,
+      );
+      const version = land.index.version;
+      update(eye, full);
+      assert.equal(land.index.version, version);
+      const sent = new Set(land.index.array.subarray(0, land.drawRange.count));
+      const v = V();
+      for (const index of all)
+        if (
+          full.containsPoint(
+            v.fromBufferAttribute(land.attributes.position, index),
+          )
+        )
+          assert.ok(sent.has(index));
+    }
+    assert.deepEqual(original.array, copy);
+  }
+});
+
+test("unculled terrain only updates on a change of LOD cell", () => {
+  const land = terrainMesh();
+  const update = terrainLod(land, { cull: false });
+  update(V(0, 1, 0));
+  const version = land.index.version;
+  assert.ok(land.drawRange.count > 0);
+  assert.ok(
+    land.index.array.subarray(0, land.drawRange.count).includes(181 * 181 - 1),
+  );
+  update(V(2, 1, 2));
+  assert.equal(land.index.version, version);
+  update(V(12, 1, 0));
+  assert.equal(land.index.version, version + 1);
+});
+
+test("grass draws retain the terrain triangles and never replace trail or rock blends", () => {
+  for (const options of [{ cull: false }, {}, { detailed: true }]) {
+    const land = terrainMesh();
+    const original = land.index.array;
+    const color = land.attributes.color;
+    // Force rock into an otherwise grassy corner to exercise both weights.
+    color.setZ(0, 0.6);
+    const update = terrainLod(land, options);
+    update(V(0, 1, 0), { intersectsBox: () => true });
+    const indices = land.index.array;
+    // A compact key retains winding order as well as vertex membership.
+    const triangle = (a, b, c) => (a * color.count + b) * color.count + c;
+    const seen = new Set();
+    let next = 0;
+    assert.equal(land.groups.length, 2);
+    for (const { start, count, materialIndex } of land.groups) {
+      assert.equal(start, next);
+      assert.equal(count % 3, 0);
+      next += count;
+      for (let i = start; i < next; i += 3) {
+        const a = indices[i],
+          b = indices[i + 1],
+          c = indices[i + 2];
+        const pure = [a, b, c].every(
+          (v) => color.getX(v) === 1 && color.getZ(v) <= 0.04,
+        );
+        assert.equal(materialIndex, Number(pure));
+        seen.add(triangle(a, b, c));
+      }
+    }
+    assert.equal(next, land.drawRange.count);
+    assert.equal(seen.size * 3, next);
+    if (options.detailed) {
+      assert.equal(next, original.length);
+      for (let i = 0; i < original.length; i += 3)
+        assert.ok(
+          seen.has(triangle(original[i], original[i + 1], original[i + 2])),
+        );
+    }
+  }
+});
+
+test("mirror viewport preserves texel coordinates and the oblique depth plane", () => {
+  const camera = new PerspectiveCamera(70, 16 / 9, 0.055, 4100);
+  // An angled reflector replaces the third projection row.
+  const projection = camera.projectionMatrix;
+  projection.elements[2] = 0.23;
+  projection.elements[6] = -0.07;
+  const full = projection.clone();
+  const viewport = { x: 113, y: 58, z: 416, w: 253 };
+  cropReflection(camera, { width: 896, height: 504, viewport });
+  for (const point of [V(0, 0, -1), V(-1, 0.2, -4), V(2, -3, -14)]) {
+    const before = point.clone().applyMatrix4(full);
+    const after = point.clone().applyMatrix4(projection);
+    assert.ok(
+      Math.abs(
+        (before.x + 1) * 448 - (viewport.x + ((after.x + 1) * viewport.z) / 2),
+      ) < 1e-10,
+    );
+    assert.ok(
+      Math.abs(
+        (before.y + 1) * 252 - (viewport.y + ((after.y + 1) * viewport.w) / 2),
+      ) < 1e-10,
+    );
+    assert.equal(after.z, before.z);
+    assert.ok(
+      after.applyMatrix4(camera.projectionMatrixInverse).distanceTo(point) <
+        1e-10,
+    );
+  }
+  const outsideGlass = V(0.4, 0, -1);
+  assert.ok(
+    new Frustum().setFromProjectionMatrix(full).containsPoint(outsideGlass),
+  );
+  assert.ok(
+    !new Frustum()
+      .setFromProjectionMatrix(projection)
+      .containsPoint(outsideGlass),
+  );
+});
+
+test("camp terrain shares detail changes without sharing the mirror's draw list", () => {
+  const land = terrainMesh(),
+    reflection = land.clone();
+  const render = terrainLod(land, { reflection });
+  const front = { intersectsBox: (box) => box.min.z >= 0 };
+  const back = { intersectsBox: (box) => box.max.z <= 0 };
+  const eye = V(0, 1.65, 60);
+  const drawn = (geometry) =>
+    geometry.index.array.slice(0, geometry.drawRange.count);
+  render(eye, front);
+  const old = drawn(land);
+  render(eye, back, false, false);
+  assert.deepEqual(drawn(land), old);
+  assert.ok(old.every((i) => i >= 90 * 181));
+  assert.ok(drawn(reflection).every((i) => i < 91 * 181));
+  eye.set(55, 1.65, -60);
+  render(eye, front, true);
+  assert.notDeepEqual(drawn(land), old);
+  const version = land.index.version;
+  render(eye, back, true, false);
+  const reference = terrainMesh();
+  terrainLod(reference)(eye, back);
+  assert.deepEqual(drawn(reflection), drawn(reference));
+  assert.equal(land.index.version, version);
+});
+
+test("terrain detail changes leave no open seams between cached patches", () => {
+  const land = terrainMesh();
+  const update = terrainLod(land);
+  const all = { intersectsBox: () => true };
+  const side = 181,
+    vertices = land.attributes.position.count;
+  for (const x of [0, 10, 30, 40, -85, 145, 210, 0]) {
+    update(V(x, 1, x / 2), all);
+    const open = new Set();
+    function add(a, b) {
+      // Neighbouring triangles traverse their common edge in opposite directions.
+      if (!open.delete(b * vertices + a)) open.add(a * vertices + b);
+    }
+    const indices = land.index.array;
+    for (let i = 0; i < land.drawRange.count; i += 3) {
+      const a = indices[i],
+        b = indices[i + 1],
+        c = indices[i + 2];
+      add(a, b);
+      add(b, c);
+      add(c, a);
+    }
+    for (const edge of open) {
+      const a = Math.floor(edge / vertices),
+        b = edge % vertices;
+      const onBorder = (u, v) => u === v && (u === 0 || u === side - 1);
+      assert.ok(
+        onBorder(a % side, b % side) ||
+          onBorder(Math.floor(a / side), Math.floor(b / side)),
+        `open terrain edge ${a} to ${b} at x=${x}`,
+      );
+    }
   }
 });

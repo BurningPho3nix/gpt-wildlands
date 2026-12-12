@@ -1,6 +1,6 @@
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import * as T from "three";
-import { climbable } from "./climbing.js";
+import { pack, unpack } from "./geometry.js";
 import { elevation } from "./highlands.js";
 import { kit, mesh } from "./models.js";
 
@@ -72,51 +72,91 @@ export function column(width, height, depth, seed, distant = false) {
   return geo;
 }
 
-export function crags(scene, world, R, textures) {
-  let near, far;
+// Keep the climbing mesh fixed. Mix neighbouring face normals at shared
+// edges and darken low ledges where runoff leaves stains.
+export function weatherGranite(g, seed) {
+  const { position: p, normal: n, color, uv } = g.attributes;
+  const shared = new Map(),
+    normals = [],
+    v = new T.Vector3();
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i),
+      y = p.getY(i),
+      z = p.getZ(i);
+    const key = x + "," + y + "," + z;
+    if (!shared.has(key)) shared.set(key, new T.Vector3());
+    normals.push(shared.get(key).add(v.fromBufferAttribute(n, i)));
+    const seam =
+      0.5 + 0.5 * Math.sin(5.5 * y + 1.6 * x + Math.sin(z * 1.6) + seed);
+    const stain = T.MathUtils.smoothstep(
+      y + 0.45 * Math.sin(3 * x + seed),
+      -0.4,
+      1.8,
+    );
+    const c = color.getY(i) * (0.71 + 0.4 * stain) * (1 - 0.27 * seam ** 7);
+    color.setXYZ(i, c, c * (1.64 - 0.12 * stain), c * (1.33 + 0.94 * stain));
+    uv.setXY(i, uv.getX(i) + Math.sin(seed), uv.getY(i) + Math.cos(seed));
+  }
+  for (let i = 0; i < n.count; i++) {
+    v.fromBufferAttribute(n, i).lerp(normals[i].normalize(), 0.58).normalize();
+    n.setXYZ(i, v.x, v.y, v.z);
+  }
+  return g;
+}
+
+export const cragSites = [
+  [150, -30, 4],
+  [40, -674, 6],
+  [-650, -314, 5],
+  [710, -454, 7],
+];
+
+export function cragGeometry([x, z, h], detailed) {
+  const slabs = [],
+    far = [];
   function slab(x, y, z, w, h, d) {
     const g = column(w, h, d, x + z);
-    const rock = mesh(g, textures.granite);
-    rock.position.set(x, y, z);
-    near.add(rock);
-    far.push(column(w, h, d, x + z, true).translate(x, y, z));
-    const vertices = g.attributes.position;
-    if (world)
-      climbable(
-        world.createCollider(
-          R.ColliderDesc.trimesh(
-            vertices.array,
-            Uint32Array.from({ length: vertices.count }, (_, i) => i),
-          ).setTranslation(x, y, z),
-        ),
-      );
-  }
-  for (const [x, z, h] of [
-    [150, -30, 4],
-    [40, -674, 6],
-    [-650, -314, 5],
-    [710, -454, 7],
-  ]) {
-    near = new T.Group();
-    far = [];
-    const y = elevation(x, z);
-    slab(x, y, z - 4, 7, h, 6);
-    slab(x - 2.95, y, z - 3, 2.1, h * 0.86, 3.8);
-    slab(x + 3.45, y, z - 3.1, 2.36, h * 0.45, 3.14);
-    slab(x - 4.8, y, z - 5, 4, h * 0.58, 5);
-    slab(x + 4.5, y, z - 6, 4, h + 1.6, 5.4);
-    slab(x + 1.2, y, z - 9, 8, h + 4.3, 5);
-    slab(x - 4.7, y, z - 10, 5, h + 2.6, 6);
-    slab(x - 0.7, y, z - 14, 6, h + 7, 6);
-    for (const side of [-1, 1]) {
-      const flank = side * (6 + Math.sin(z));
-      slab(x + flank, y, z - 12, 3.5, h * (1.3 + Math.sin(x + side) * 0.72), 4);
-      slab(x + flank * 1.22, y, z - 6, 3, h * 0.37, 4);
+    const coarse = column(w, h, d, x + z, true);
+    if (detailed) {
+      weatherGranite(g, x + z);
+      weatherGranite(coarse, x + z);
     }
+    slabs.push({ geometry: pack(g), position: [x, y, z] });
+    far.push(coarse.translate(x, y, z));
+  }
+  const y = elevation(x, z);
+  slab(x, y, z - 4, 7, h, 6);
+  slab(x - 2.95, y, z - 3, 2.1, h * 0.86, 3.8);
+  slab(x + 3.45, y, z - 3.1, 2.36, h * 0.45, 3.14);
+  slab(x - 4.8, y, z - 5, 4, h * 0.58, 5);
+  slab(x + 4.5, y, z - 6, 4, h + 1.6, 5.4);
+  slab(x + 1.2, y, z - 9, 8, h + 4.3, 5);
+  slab(x - 4.7, y, z - 10, 5, h + 2.6, 6);
+  slab(x - 0.7, y, z - 14, 6, h + 7, 6);
+  for (const side of [-1, 1]) {
+    const flank = side * (6 + Math.sin(z));
+    slab(x + flank, y, z - 12, 3.5, h * (1.3 + Math.sin(x + side) * 0.72), 4);
+    slab(x + flank * 1.22, y, z - 6, 3, h * 0.37, 4);
+  }
+
+  return { x, z, slabs, silhouette: pack(mergeGeometries(far)) };
+}
+
+export function crags(scene, fixed, textures, cliffs) {
+  for (const { x, z, slabs, silhouette: coarse } of cliffs) {
+    const near = new T.Group();
+    for (const { geometry, position } of slabs) {
+      const g = unpack(geometry);
+      const rock = mesh(g, textures.granite);
+      rock.position.set(...position);
+      near.add(rock);
+      fixed?.("trimesh", [g.attributes.position.array], position, true);
+    }
+    const y = elevation(x, z);
     const lod = new T.LOD();
     const centre = new T.Vector3(x, y, z - 8);
     near.position.copy(centre).negate();
-    const silhouette = mesh(mergeGeometries(far), textures.granite);
+    const silhouette = mesh(unpack(coarse), textures.granite);
     silhouette.position.copy(near.position);
     lod.position.copy(centre);
     lod.addLevel(near, 0);
@@ -137,10 +177,5 @@ export function crags(scene, world, R, textures) {
   );
   ladder.position.set(-9.3, 0, -11.86);
   scene.add(ladder);
-  if (world)
-    climbable(
-      world.createCollider(
-        R.ColliderDesc.cuboid(0.47, 2.5, 0.1).setTranslation(-9.3, 2.5, -11.86),
-      ),
-    );
+  fixed?.("cuboid", [0.47, 2.5, 0.1], [-9.3, 2.5, -11.86], true);
 }

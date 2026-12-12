@@ -57,71 +57,179 @@ export function compactMaterial({
  varying mediump float haze;
  ${highland ? "varying mediump float rock;" : ""}
  void main(){
+ #ifdef GRASS_ONLY
+ mediump vec3 surface=texture2D(grass,coord*1.4).rgb*vec3(.86,1.08,.72)*(.57+.5*tint.g);
+ #else
  mediump vec4 sampleColor=${map ? "texture2D(albedo,coord)" : "vec4(1.)"};
  ${cutout ? "if(sampleColor.a<.26) discard;" : ""}
  ${highland ? "sampleColor.rgb=mix(sampleColor.rgb,vec3(.21+.60*sampleColor.g),rock);" : ""}
  mediump vec3 surface=${leaf ? "mix(sampleColor.rgb,texture2D(grass,coord*1.4).rgb*vec3(.86,1.08,.72),tint.r)*(.57+.5*tint.g)" : "sampleColor.rgb*tint"};
+ #endif
  gl_FragColor=vec4(mix(surface,vec3(.72,.79,.84),${unlit && !cutout ? "0." : "haze"}),1.);
  }`,
   });
 }
 
-// Preserve the full collision mesh. Use the same grid close up and coarser rings at distance.
-export function terrainLod(land) {
-  let lastX, lastZ;
-  const side = 181,
-    indices = new Uint16Array(180 * 180 * 6);
-  const attr = new T.BufferAttribute(indices, 1).setUsage(T.DynamicDrawUsage);
-  land.setIndex(attr);
-  return (eye) => {
-    const cx = 90 + Math.round(eye.x / 10) * 6,
-      cz = 90 + Math.round(eye.z / 10) * 6;
-    if (cx === lastX && cz === lastZ) return;
-    lastX = cx;
-    lastZ = cz;
-    let i = 0;
-    for (let z = 0; z < 180; z += 6)
-      for (let x = 0; x < 180; x += 6) {
-        const fine = (a, b) =>
-          Math.max(Math.abs(a + 3 - cx), Math.abs(b + 3 - cz)) < 15 ||
-          Math.abs(a + 3 - 90) < 6;
-        const step = fine(x, z) ? 1 : 3;
-        if (
-          step === 3 &&
-          (fine(x - 6, z) || fine(x + 6, z) || fine(x, z - 6) || fine(x, z + 6))
-        ) {
-          const k = z * side + x,
-            ring = [];
-          for (const [a, d, split] of [
-            [k, side, fine(x - 6, z)],
-            [k + 6 * side, 1, fine(x, z + 6)],
-            [k + 6 * side + 6, -side, fine(x + 6, z)],
-            [k + 6, -1, fine(x, z - 6)],
-          ])
-            for (let j = 0; j < 6; j += split ? 1 : 3) ring.push(a + j * d);
-          for (let j = 0; j < ring.length; j++) {
-            indices[i++] = k + 3 * side + 3;
-            indices[i++] = ring[j];
-            indices[i++] = ring[(j + 1) % ring.length];
-          }
-          continue;
+// Each 30 m patch contains 3x3 blocks of 6x6 cells. The one-block border
+// determines where coarse edges must meet individual fine vertices.
+const side = 181,
+  size = 18,
+  capacity = size * size * 6;
+function detailMask(patch, cx, cz) {
+  let bits = 0;
+  for (let z = patch.z - 3; z <= patch.z + size + 3; z += 6)
+    for (let x = patch.x - 3; x <= patch.x + size + 3; x += 6) {
+      const fine =
+        Math.abs(x - 90) < 6 ||
+        (Math.abs(x - cx) < 15 && Math.abs(z - cz) < 15);
+      bits = (bits << 1) | Number(fine);
+    }
+  return bits;
+}
+
+function buildPatch(patch, mask, grass, mixed) {
+  const out = patch.indices;
+  let plain = 0,
+    blend = 0;
+  function triangle(a, b, c) {
+    if (grass[a] && grass[b] && grass[c]) {
+      out[plain++] = a;
+      out[plain++] = b;
+      out[plain++] = c;
+    } else {
+      mixed[blend++] = a;
+      mixed[blend++] = b;
+      mixed[blend++] = c;
+    }
+  }
+  // Bits run from top left (24) to bottom right (0), including the border.
+  for (let row = 0; row < 3; row++)
+    for (let col = 0; col < 3; col++) {
+      const x = patch.x + col * 6,
+        z = patch.z + row * 6;
+      const bit = 1 << (18 - row * 5 - col);
+      const step = mask & bit ? 1 : 3;
+      const left = mask & (bit << 1),
+        right = mask & (bit >> 1),
+        top = mask & (bit << 5),
+        bottom = mask & (bit >> 5);
+      if (step === 3 && (left || right || top || bottom)) {
+        const k = z * side + x,
+          center = k + 3 * side + 3;
+        function edge(start, delta, split) {
+          const stride = split ? 1 : 3;
+          for (let i = 0; i < 6; i += stride)
+            triangle(center, start + i * delta, start + (i + stride) * delta);
         }
+        edge(k, side, left);
+        edge(k + 6 * side, 1, bottom);
+        edge(k + 6 * side + 6, -side, right);
+        edge(k + 6, -1, top);
+      } else {
         for (let a = z; a < z + 6; a += step)
           for (let b = x; b < x + 6; b += step) {
             const v = a * side + b,
               w = v + step * side;
-            indices[i++] = v;
-            indices[i++] = w;
-            indices[i++] = v + step;
-            indices[i++] = w;
-            indices[i++] = w + step;
-            indices[i++] = v + step;
+            triangle(v, w, v + step);
+            triangle(w, w + step, v + step);
           }
       }
-    land.setDrawRange(0, i);
-    attr.clearUpdateRanges();
-    attr.addUpdateRange(0, i);
-    attr.needsUpdate = true;
+    }
+  out.set(mixed.subarray(0, blend), plain);
+  patch.plain = out.subarray(0, plain);
+  patch.blend = out.subarray(plain, plain + blend);
+  patch.mask = mask;
+}
+
+// Share patch topology across passes. Each view retains its own draw list,
+// so rendering the mirror cannot replace the main view's indices.
+export function terrainLod(
+  land,
+  { detailed = false, cull = true, reflection } = {},
+) {
+  const colors = land.attributes.color;
+  const grass = new Uint8Array(colors.count);
+  for (let i = 0; i < grass.length; i++)
+    grass[i] = Number(colors.getX(i) === 1 && colors.getZ(i) <= 0.04);
+  const patches = [],
+    mixed = new Uint16Array(capacity),
+    point = new T.Vector3();
+  for (let z = 0; z < 180; z += size)
+    for (let x = 0; x < 180; x += size) {
+      const box = new T.Box3();
+      if (cull)
+        for (let j = z; j <= z + size; j++)
+          for (let i = x; i <= x + size; i++)
+            box.expandByPoint(
+              point.fromBufferAttribute(land.attributes.position, j * side + i),
+            );
+      patches.push({ x, z, box, indices: new Uint16Array(capacity) });
+    }
+
+  function view(geometry) {
+    const index = new T.BufferAttribute(
+      new Uint16Array(180 * 180 * 6),
+      1,
+    ).setUsage(T.DynamicDrawUsage);
+    geometry.setIndex(index);
+    const visible = new Array(patches.length);
+    let version = -1;
+    return (frustum, reuse) => {
+      let dirty = version !== revision;
+      if (!reuse || version < 0) {
+        for (let i = 0; i < patches.length; i++) {
+          const show = !cull || frustum.intersectsBox(patches[i].box);
+          if (visible[i] !== show) dirty = true;
+          visible[i] = show;
+        }
+      }
+      if (!dirty) return;
+      version = revision;
+      let count = 0;
+      for (let i = 0; i < patches.length; i++)
+        if (visible[i]) {
+          const block = patches[i].plain;
+          index.array.set(block, count);
+          count += block.length;
+        }
+      const plain = count;
+      for (let i = 0; i < patches.length; i++)
+        if (visible[i]) {
+          const block = patches[i].blend;
+          if (!block.length) continue;
+          index.array.set(block, count);
+          count += block.length;
+        }
+      geometry.clearGroups();
+      if (plain) geometry.addGroup(0, plain, 1);
+      if (count > plain) geometry.addGroup(plain, count - plain, 0);
+      geometry.setDrawRange(0, count);
+      index.clearUpdateRanges();
+      if (count) {
+        index.addUpdateRange(0, count);
+        index.needsUpdate = true;
+      }
+    };
+  }
+  const main = view(land),
+    mirror = reflection && view(reflection);
+  let lastX,
+    lastZ,
+    revision = 0;
+  return (eye, frustum, reuse = false, primary = true) => {
+    const cx = 90 + Math.round(eye.x / 10) * 6,
+      cz = 90 + Math.round(eye.z / 10) * 6;
+    if (lastX === undefined || (!detailed && (cx !== lastX || cz !== lastZ))) {
+      lastX = cx;
+      lastZ = cz;
+      for (const patch of patches) {
+        const mask = detailed ? -1 : detailMask(patch, cx, cz);
+        if (mask === patch.mask) continue;
+        buildPatch(patch, mask, grass, mixed);
+        revision++;
+      }
+    }
+    (primary ? main : mirror)(frustum, reuse || !cull);
   };
 }
 
@@ -134,6 +242,7 @@ export function compactSkin(mesh, map) {
   if (map) map.colorSpace = T.NoColorSpace;
   return new T.ShaderMaterial({
     uniforms: {
+      opacity: { value: 1 },
       joints: { value: rig.boneMatrices.subarray(0, rig.bones.length * 16) },
       albedo: { value: map },
     },
@@ -156,10 +265,11 @@ export function compactSkin(mesh, map) {
       }`,
     fragmentShader: `
       uniform sampler2D albedo;
+      uniform float opacity;
       varying mediump vec2 coord;
       varying mediump vec3 light;
       varying mediump vec3 rim;
-      void main(){gl_FragColor=vec4(texture2D(albedo,coord).rgb*light+rim,1.);}
+      void main(){gl_FragColor=vec4(texture2D(albedo,coord).rgb*light+rim,opacity);}
     `,
   });
 }
