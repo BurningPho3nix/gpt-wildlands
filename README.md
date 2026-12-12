@@ -91,7 +91,7 @@ Three.js renders the scene on the main thread, which also handles input, sound a
 
 The remaining logical CPUs reported by the browser supply a pool of workers for landscape generation. They build the horizon in parallel strips, prepare cliff geometry, paint fir needles, generate grass and stones and preload mountain tiles just beyond the visible area. They transfer typed arrays to the renderer. Extra workers retire after a burst. On a four-core Pi this allows one simulation worker and two scenery workers alongside the main thread. The browser and OS schedule the threads. A single-core device or a browser that blocks worker startup runs the same jobs locally.
 
-The meshes in `game/models.js`, `game/crags.js`, and `game/forest.js` are generated in JavaScript. The previous Blender export script is historical and is not part of this build.
+The meshes in `game/models.js`, `game/crags.js`, and `game/forest.js` are generated in JavaScript.
 
 ```sh
 npm test
@@ -104,7 +104,7 @@ npm run test:saves
 
 The save test closes and relaunches Chromium using a temporary profile. It also checks resets, corrupt data, disabled storage and moving a downloaded save between two browser profiles.
 
-The optional CMake wrapper also runs the npm build after dependency installation. Serve the contents of `dist/` over HTTP. Browser tests capture screenshots there. Use `V3D=1 npm run test:browser` on a Linux Pi desktop to exercise all presets with ANGLE GLES.
+Serve the contents of `dist/` over HTTP. Browser tests capture screenshots there. Use `V3D=1 npm run test:browser` on a Linux Pi desktop to exercise all presets with ANGLE GLES.
 
 ### Performance checks
 

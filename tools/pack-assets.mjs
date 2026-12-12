@@ -11,7 +11,8 @@ const budgets = {
   "white-tailed-deer-buck": [2600, 9000, 20000],
   goat: [2800, 9200, 20000],
   sheep: [2800, 9200, 20000],
-  "mossy-boulder": [230, 740, 2400],
+  // The highest preset uses procedural granite instead.
+  "mossy-boulder": [230, 740],
   "sci-fi-supply-crate": [480, 2400, 9200],
   "dome-camping-tent": [610, 2400, 8300],
   "metal-camping-lantern": [400, 2000, 8400],
@@ -50,6 +51,7 @@ for (const [name, targets] of Object.entries(budgets)) {
   ]) {
     if (
       process.env.GEOMETRY_ONLY ||
+      (suffix === "-normal" && targets.length < 3) ||
       (suffix === "-small" && compactProps.has(name))
     )
       continue;
