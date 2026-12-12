@@ -153,11 +153,50 @@ section {
   top: 5%;
   font-size: 15px;
 }
+main:has(#options:not([hidden])) {
+  padding-block: 1.5vh;
+}
+main:has(#options:not([hidden])) h1 {
+  font-size: min(12vw, 14vh, 180px);
+}
+main:has(#options:not([hidden])) #location {
+  margin-bottom: 3vh;
+}
 #options {
   width: min(335px, 76vw);
+  overflow-y: auto;
+}
+#options label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 12px;
+  padding: 8px 21px;
+  border-top: 1px solid #fff8e630;
+  cursor: pointer;
+}
+#fullscreen {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: #ffbf62;
+  cursor: inherit;
+}
+#options label:has(:disabled) {
+  opacity: 0.6;
+  cursor: default;
 }
 #quality-status {
   min-height: 3.5em;
+}
+@media (max-height: 450px) {
+  #options p,
+  #quality-status {
+    margin-block: 5px;
+  }
+  #quality-status {
+    min-height: 0;
+  }
 }
 button:disabled {
   cursor: progress;
@@ -172,6 +211,18 @@ small {
   display: block;
   color: #e3ddcf;
   margin: 14px 0;
+}
+#build {
+  position: fixed;
+  right: max(10px, env(safe-area-inset-right));
+  bottom: max(8px, env(safe-area-inset-bottom));
+  margin: 0;
+  padding: 3px 7px;
+  border-radius: 4px;
+  background: #061613a8;
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  pointer-events: none;
 }
 #map {
   position: absolute;
@@ -363,5 +414,6 @@ small {
   #transfer {
     left: auto;
     right: 4vw;
+    bottom: calc(26px + max(8px, env(safe-area-inset-bottom)));
   }
 }

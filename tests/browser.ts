@@ -26,6 +26,9 @@ try {
     );
   await p.goto(server.resolvedUrls!.local[0]);
   await p.waitForSelector("#play:enabled", { timeout: 120000 });
+  const build = p.locator("#build");
+  assert.ok(await build.isVisible());
+  assert.match(await build.innerText(), /^(Commit [a-f0-9]{7}|Local build)$/i);
   const cores = await p.evaluate(() => navigator.hardwareConcurrency);
   const workers = await Promise.all(
     p.workers().map((worker) => worker.evaluate(() => self.name)),
@@ -45,6 +48,18 @@ try {
     "normal",
     "get wrecked",
   ]);
+  const fullscreen = p.getByRole("checkbox", { name: "Fullscreen" });
+  assert.equal(await fullscreen.isChecked(), false);
+  await fullscreen.check();
+  await p.waitForFunction(
+    () => document.fullscreenElement === document.documentElement,
+  );
+  await fullscreen.uncheck();
+  await p.waitForFunction(() => !document.fullscreenElement);
+  await fullscreen.check();
+  await p.waitForFunction(() => !!document.fullscreenElement);
+  await p.evaluate(() => document.exitFullscreen());
+  await p.waitForSelector("#fullscreen:enabled:not(:checked)");
   await p.click("#close");
   const full = process.env.V3D && !process.env.QUICK && !process.env.PRESET;
   const timeOrigin = await p.evaluate(() => performance.timeOrigin);
@@ -103,6 +118,7 @@ try {
   await p.click("#back");
   await p.click("#play");
   await p.waitForSelector("#hud", { timeout: 60000 });
+  assert.ok(await build.isVisible());
   await p.waitForTimeout(1200);
   await p.screenshot({ path: "dist/play.png" });
   assert.match((await p.locator("#status").textContent())!, /Base camp/);

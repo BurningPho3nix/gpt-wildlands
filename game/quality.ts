@@ -64,9 +64,32 @@ export function settings(apply: (name: Preset) => Promise<void>) {
   let selected = initialPreset;
   const list = document.getElementById("presets")!;
   const status = document.getElementById("quality-status")!;
+  const defaultStatus = status.textContent;
   const close = document.querySelector<HTMLButtonElement>("#close")!;
+  const fullscreen = document.querySelector<HTMLInputElement>("#fullscreen")!;
+  const syncFullscreen = () => {
+    fullscreen.checked = !!document.fullscreenElement;
+  };
+  syncFullscreen();
+  document.addEventListener("fullscreenchange", syncFullscreen);
+  fullscreen.onchange = async () => {
+    refresh(true);
+    try {
+      if (fullscreen.checked)
+        await document.documentElement.requestFullscreen();
+      else await document.exitFullscreen();
+      status.textContent = defaultStatus;
+    } catch {
+      status.textContent = "The browser blocked the fullscreen change.";
+    } finally {
+      syncFullscreen();
+      refresh();
+      fullscreen.focus();
+    }
+  };
   function refresh(busy = false) {
     close.disabled = busy;
+    fullscreen.disabled = busy || !document.fullscreenEnabled;
     for (const button of list.querySelectorAll("button")) {
       button.disabled = busy;
       button.setAttribute(

@@ -53,6 +53,10 @@
       <section id="options" hidden>
         <p>Graphics &nbsp; · &nbsp; 60 FPS target</p>
         <div id="presets"></div>
+        <label for="fullscreen">
+          Fullscreen
+          <input id="fullscreen" type="checkbox" />
+        </label>
         <small id="quality-status" role="status"
           >Switch presets without leaving your outing.</small
         >
@@ -115,6 +119,7 @@
       </div>
       <div id="hint"></div>
     </div>
+    <small id="build">%VITE_BUILD_LABEL%</small>
     <script type="module" src="/game/main.ts"></script>
   </body>
 </html>

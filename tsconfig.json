@@ -14,5 +14,5 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["game", "tests", "tools"]
+  "include": ["game", "tests", "tools", "vite.config.ts"]
 }

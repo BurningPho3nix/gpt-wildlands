@@ -75,6 +75,8 @@ At base camp, follow the ladder to the left of the lookout stairs. There are als
 
 ## Graphics
 
+Check **Fullscreen** in the Graphics menu to fill the screen. Uncheck it to return to windowed play. The checkbox follows the browser’s fullscreen state for the current session.
+
 Open **Graphics** from the start or pause menu. Choose a preset, wait for the preview to change, then select **Back** and **Resume**. Switching keeps your position, camera, cargo, wildlife and exploration progress. If a preset fails to load, the previous one stays active. All three aim for 60 FPS. The HUD shows the actual animation rate.
 
 | Preset | Target hardware | Maximum rendered pixels at 16:9 | Rendering |
