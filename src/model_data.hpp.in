@@ -1,5 +1,0 @@
-#pragma once
-namespace vws {
-constexpr char stationObj[] = R"STATION(@STATION_OBJ@)STATION";
-constexpr char stationMtl[] = R"STATION(@STATION_MTL@)STATION";
-}

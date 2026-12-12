@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Wildlands • Cedar Pass</title><link rel="stylesheet" href="/game/style.css"></head>
+<body>
+<canvas id="view"></canvas>
+<main id="menu">
+<svg width="84" height="46" viewBox="0 0 84 46" fill="none" stroke="currentColor" stroke-width="3"><circle cx="60" cy="12" r="8" fill="#ffc066" stroke="none"/><path d="M2 42L24 15L31 24L44 5L70 42M18 42L32 23M37 17L44 23L50 16M61 29L69 21L82 42"/></svg>
+<h1>Wildlands</h1>
+<p id="location">Cedar Pass &nbsp; / &nbsp; Field station</p>
+<nav><button id="play" disabled>Loading valley…</button><button id="race" disabled>Trail run</button><button id="help">Controls</button></nav>
+<section id="instructions" hidden>
+<p>WASD · Move &nbsp; / &nbsp; Mouse · Look &nbsp; / &nbsp; Shift · Sprint<br>Space · Jump &nbsp; / &nbsp; C · Crouch or slide<br>E · Grab or drop &nbsp; / &nbsp; Left click · Pulse or throw<br>Right click · Zoom &nbsp; / &nbsp; R · Restart &nbsp; / &nbsp; Esc · Pause</p>
+<button id="back">Back</button></section>
+</main>
+<div id="hud" hidden><div id="status"></div><div id="bearing"></div><div id="aim"></div><div id="hint"></div></div>
+<script type="module" src="/game/main.js"></script>
+</body></html>
