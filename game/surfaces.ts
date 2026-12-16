@@ -44,7 +44,7 @@ export async function surfaces(scene: T.Scene, quality: Quality) {
   ]) {
     if (t) {
       t.wrapS = t.wrapT = T.RepeatWrapping;
-      t.anisotropy = quality.detail === 2 ? 4 : 1;
+      t.anisotropy = [1, 2, 8][quality.detail];
     }
   }
   // Keep the full panorama for the sky, but prefilter a small copy for rough surfaces.
@@ -80,9 +80,9 @@ export async function surfaces(scene: T.Scene, quality: Quality) {
   scene.add(dome);
   if (quality.detail === 2) {
     const env = document.createElement("canvas");
-    env.width = 512;
-    env.height = 256;
-    env.getContext("2d")!.drawImage(sky.image, 0, 0, 512, 256);
+    env.width = 1024;
+    env.height = 512;
+    env.getContext("2d")!.drawImage(sky.image, 0, 0, env.width, env.height);
     scene.environment = new T.CanvasTexture(env);
     scene.environment.mapping = T.EquirectangularReflectionMapping;
     scene.environment.colorSpace = T.SRGBColorSpace;
@@ -121,22 +121,54 @@ export async function surfaces(scene: T.Scene, quality: Quality) {
     normalScale: new T.Vector2(0.65, 0.65),
     vertexColors: true,
   });
+  if (quality.detail === 2) land.defines = { ROCK_NORMALS: 1 };
   land.onBeforeCompile = (shader) => {
     shader.uniforms.leaf = { value: leaf };
+    shader.uniforms.stone = { value: graniteMap };
+    shader.uniforms.stoneNormal = { value: graniteNormal };
+    // Both terrain meshes have world-aligned UVs. Sample the same granite at
+    // cliff and ridge scales so the snow line continues across tile edges.
+    shader.vertexShader =
+      "varying float slope;\n" +
+      shader.vertexShader.replace(
+        "#include <begin_vertex>",
+        "#include <begin_vertex>\nslope = 1. - normal.y;",
+      );
     shader.fragmentShader =
-      "uniform sampler2D leaf;\n" +
+      "uniform sampler2D leaf, stone, stoneNormal;\nvarying float slope;\n" +
       shader.fragmentShader
         .replace(
           "#include <map_fragment>",
           `
- #ifdef GRASS_ONLY
- diffuseColor.rgb=texture2D(leaf,vMapUv*1.4).rgb*vec3(.88,1.26,.69)*vColor.g;
- #else
- vec3 soil=texture2D(map,vMapUv).rgb;
- vec3 grass=texture2D(leaf,vMapUv*1.4).rgb;
- diffuseColor.rgb=mix(soil*1.22,grass*vec3(.88,1.26,.69),vColor.r)*vColor.g;
- vec3 alpine=mix(vec3(.22,.195,.17),vec3(.72,.79,.87),smoothstep(.68,.92,vColor.b));
- diffuseColor.rgb=mix(diffuseColor.rgb,alpine*(.76+soil.r*.95),smoothstep(.04,.44,vColor.b));
+ float pasture = texture2D(leaf, vMapUv * .097).g;
+ vec3 meadow = texture2D(leaf, vMapUv * 1.4).rgb * vec3(.79, 1.18, .72);
+ diffuseColor.rgb = meadow * (.76 + pasture) * vColor.g;
+ #ifndef GRASS_ONLY
+ vec3 soil = texture2D(map, vMapUv).rgb;
+ diffuseColor.rgb = mix(soil * 1.22 * vColor.g, diffuseColor.rgb, vColor.r);
+ vec3 rock = texture2D(stone, vMapUv * .64).rgb * vec3(1.48, 2.85, 5.35);
+ // Rotate and bend the broad strata independently of the fine rock.
+ vec2 ridgeUV = mat2(.028, .015, -.015, .028) * vMapUv;
+ ridgeUV += .047 * sin(ridgeUV.yx * 8. + ridgeUV * 3.);
+ float strata = texture2D(stone, ridgeUV).r;
+ float distant = smoothstep(48., 245., vViewPosition.z);
+ rock = mix(rock, vec3(.145, .143, .14), distant * .94);
+ float steep = smoothstep(.055, .30, slope);
+ float height = vColor.b + clamp(1.35 * (strata - .12), -.14, .20);
+ // Match the grass-only shader exactly along its shared edges.
+ float exposure = smoothstep(.15, .55, height + steep * .22) * smoothstep(.04, .12, vColor.b);
+ float snow = smoothstep(.57, .81, height - steep * .30);
+ vec3 ice = vec3(.68, .76, .86) * (.79 + soil.g * .65);
+ vec3 alpine = mix(rock * (.42 + 4.7 * strata), ice, snow);
+ diffuseColor.rgb = mix(diffuseColor.rgb, alpine, exposure);
+ #endif`,
+        )
+        .replace(
+          "#include <normal_fragment_maps>",
+          `#include <normal_fragment_maps>
+ #if defined(ROCK_NORMALS) && !defined(GRASS_ONLY)
+ vec3 fracture = texture2D(stoneNormal, vMapUv * .64).xyz * 2. - 1.;
+ normal = normalize(mix(normal, tbn * fracture, exposure * (1. - snow) * (1. - distant)));
  #endif`,
         )
         .replace("#include <color_fragment>", "");

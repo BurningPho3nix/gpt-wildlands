@@ -54,7 +54,7 @@ import { prepare, type Prop } from "../game/kit.ts";
 import { size, survey } from "../game/map.ts";
 import { V, station } from "../game/models.ts";
 import { movement } from "../game/movement.ts";
-import { isPreset } from "../game/quality.ts";
+import { isPreset, profiles } from "../game/quality.ts";
 import {
   readOuting,
   record,
@@ -1303,6 +1303,31 @@ test("detailed foliage and granite have complete geometry and retain the climb s
   );
 });
 
+test("normal and get wrecked stream distinct meadows while potato keeps static camp grass", async () => {
+  const local = sceneryPool(0);
+  const sparse = await local("meadow", 0, 0, 0);
+  assert.equal(sparse[0].length, 0);
+  let previous = 0;
+  for (const level of [1, 2] as const) {
+    const scene = new Scene();
+    const update = meadow(scene, new MeshStandardMaterial(), local, level);
+    await update(V(0, 1, 0), 0);
+    const [near, far, stones] = scene.children;
+    assert.ok(
+      near instanceof InstancedMesh &&
+        far instanceof InstancedMesh &&
+        stones instanceof InstancedMesh,
+    );
+    assert.ok(near.count > 0 && far.count > near.count && stones.count > 0);
+    assert.ok(near.count + far.count > previous);
+    previous = near.count + far.count;
+    for (const mesh of [near, far, stones])
+      assert.ok(mesh.count < mesh.instanceMatrix.count);
+    await update(V(40, 290, -660), 1);
+    assert.equal(near.count + far.count, 0);
+  }
+});
+
 test("detailed meadow follows the terrain from camp to foothills and avoids trails and snow", async () => {
   const cells = streamedCells([], 10, meadowCell, 60);
   const camp = [...cells.nearby(0, 0, 10)];
@@ -1317,7 +1342,7 @@ test("detailed meadow follows the terrain from camp to foothills and avoids trai
     assert.ok(y > 149 && stone);
   }
   const scene = new Scene();
-  const update = meadow(scene, new MeshStandardMaterial(), sceneryPool(0));
+  const update = meadow(scene, new MeshStandardMaterial(), sceneryPool(0), 2);
   await update(V(0, 1, 0), 0);
   const [near, far, stones] = scene.children;
   assert.ok(
@@ -1416,6 +1441,7 @@ test("late grass jobs cannot overwrite the latest destination", async () => {
     scene,
     new MeshStandardMaterial(),
     () => new Promise((resolve) => requests.push(resolve)),
+    2,
   );
   const old = update(V(0, 0, 0), 0);
   const current = update(V(150, 0, -30), 1);
@@ -1702,6 +1728,21 @@ test("terrain detail changes leave no open seams between cached patches", () => 
         `open terrain edge ${a} to ${b} at x=${x}`,
       );
     }
+  }
+});
+
+test("graphics budgets preserve resolution targets and scale with the Pi reference", () => {
+  const tiers = [profiles.potato, profiles.normal, profiles["get wrecked"]];
+  assert.deepEqual(
+    tiers.map((q) => 60 / q.piMultiplier),
+    [60, 6, 1.2],
+  );
+  assert.deepEqual(
+    tiers.map((q) => q.pixels),
+    [1280 * 720, 1920 * 1080, 2560 * 1440],
+  );
+  for (const key of ["shadows", "mirror", "branches"] as const) {
+    assert.ok(tiers[0][key] < tiers[1][key] && tiers[1][key] < tiers[2][key]);
   }
 });
 

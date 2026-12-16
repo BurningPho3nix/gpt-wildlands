@@ -247,7 +247,7 @@ export function terrainStream(
 ) {
   const active = new Map<string, Tile>(),
     pending = new Map<string, PendingTile>();
-  const half = [1, 2, 4][quality.detail];
+  const half = [1, 3, 5][quality.detail];
   far ??= grid(-radius, -radius, 2 * radius, farStep);
   const stride = (2 * radius) / farStep + 1;
   const reach = quality.detail === 2 ? 1800 : 1250;

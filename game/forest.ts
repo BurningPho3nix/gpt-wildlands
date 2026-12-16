@@ -219,7 +219,7 @@ export function forest(
 ) {
   const needles = branchTexture(pixels);
   // Share the painted images, but keep texture settings local to each renderer.
-  const detailed = quality.detail === 2;
+  const detailed = !quality.low;
   const distant = distantTexture(detailed, needles).clone();
   const batches: T.InstancedMesh[] = [];
   function batch(
@@ -257,7 +257,7 @@ export function forest(
   {
     const tex = needles.clone();
     const compact = quality.detail === 0;
-    tex.anisotropy = quality.detail === 2 ? 2 : 1;
+    tex.anisotropy = [1, 2, 4][quality.detail];
     const mat = compact
       ? compactMaterial({ map: tex, cutout: true })
       : new T.MeshLambertMaterial({
@@ -298,7 +298,8 @@ export function forest(
       trunks.bumpMap = trunkMap;
       trunks.bumpScale = 0.035;
     }
-    const tiers = [quality.branches, detailed ? 15 : 6].map((levels, tier) => {
+    const mid = [6, 9, 17][quality.detail];
+    const tiers = [quality.branches, mid].map((levels, tier) => {
       if (detailed) return spruceCrown(levels, random, !tier);
       const branches = [];
       for (let i = 0; i < levels; i++)

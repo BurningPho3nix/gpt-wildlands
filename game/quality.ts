@@ -2,10 +2,12 @@ import type { WebGLRenderer } from "three";
 import { browserStorage } from "./save.ts";
 
 export interface Quality {
+  // Throughput relative to the Pi 5 for benchmark planning only.
+  piMultiplier: number;
   pixels: number;
   shadows: number;
   mirror: number;
-  grass: number;
+  campScatter: number;
   branches: number;
   treeRange: [number, number, number];
   aa: boolean;
@@ -15,10 +17,11 @@ export interface Quality {
 export type Preset = "potato" | "normal" | "get wrecked";
 export const profiles: Record<Preset, Quality> = {
   potato: {
+    piMultiplier: 1,
     pixels: 1280 * 720,
     shadows: 0,
     mirror: 640,
-    grass: 800,
+    campScatter: 800,
     branches: 9,
     treeRange: [17, 22, 76],
     aa: false,
@@ -26,22 +29,24 @@ export const profiles: Record<Preset, Quality> = {
     detail: 0,
   },
   normal: {
+    piMultiplier: 10,
     pixels: 1920 * 1080,
-    shadows: 1024,
-    mirror: 896,
-    grass: 8000,
-    branches: 14,
-    treeRange: [24, 45, 170],
-    aa: false,
+    shadows: 2048,
+    mirror: 1280,
+    campScatter: 12500,
+    branches: 18,
+    treeRange: [26, 54, 220],
+    aa: true,
     detail: 1,
   },
   "get wrecked": {
+    piMultiplier: 50,
     pixels: 2560 * 1440,
-    shadows: 3072,
-    mirror: 1536,
-    grass: 24500,
-    branches: 26,
-    treeRange: [34, 76, 245],
+    shadows: 4096,
+    mirror: 2048,
+    campScatter: 28000,
+    branches: 31,
+    treeRange: [42, 94, 350],
     aa: true,
     detail: 2,
   },
@@ -158,7 +163,7 @@ export function resolution(
       preset + "  ·  " + Math.round(fps) + " FPS";
     last = now;
     frames = 0;
-    if (quality.low) return;
+    if (quality.low || import.meta.env.MODE === "benchmark") return;
     slow = fps < 55 ? slow + 1 : 0;
     fast = fps > 59 ? fast + 1 : 0;
     const next =

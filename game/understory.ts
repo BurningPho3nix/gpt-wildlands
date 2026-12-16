@@ -1,5 +1,4 @@
 import type { Placement } from "./world.ts";
-import type { Quality } from "./quality.ts";
 import type { Model } from "./kit.ts";
 import { mainLayer } from "./visibility.ts";
 import * as T from "three";
@@ -11,7 +10,7 @@ type MeadowJobs = (
   name: "meadow",
   x: number,
   z: number,
-  level: number,
+  level: 0 | 1 | 2,
 ) => Promise<Float32Array[]>;
 
 // Clip a rough stone against several oblique fracture planes. Radial
@@ -188,7 +187,25 @@ export function meadowTuft(near: boolean) {
   return geo;
 }
 
-export function meadowCell(x: number, z: number, rand: () => number) {
+// Shared by the worker and renderer so geometry, buffers and fade distances agree.
+// Keep the streaming radius four metres beyond the fade for cell changes.
+const meadows = {
+  1: { density: 440, near: 8, fade: 15, end: 23, capacity: [1800, 7200, 96] },
+  2: {
+    density: 1200,
+    near: 14,
+    fade: 27,
+    end: 42,
+    capacity: [11000, 44000, 240],
+  },
+} as const;
+
+export function meadowCell(
+  x: number,
+  z: number,
+  rand: () => number,
+  level: 1 | 2 = 2,
+) {
   const points: [...Placement, number, boolean][] = [];
   // Extra clumps in the sheltered clearing. Skip the grass pass entirely
   // on snow tiles, whose heights interpolate between four grid samples.
@@ -201,7 +218,9 @@ export function meadowCell(x: number, z: number, rand: () => number) {
       elevation(x, z + 10),
       elevation(x + 10, z + 10),
     ) >= 149;
-  const count = snow ? 3 : Math.round(960 + 820 * clearing);
+  const count = snow
+    ? 3
+    : Math.round(meadows[level].density * (1 + 0.8 * clearing));
   for (let i = 0; i < count; i++) {
     const a = x + rand() * 10,
       b = z + rand() * 10;
@@ -243,8 +262,10 @@ export function meadow(
   scene: T.Scene,
   granite: T.Material,
   jobs: MeadowJobs,
+  level: 1 | 2,
   refresh?: () => void,
 ) {
+  const { capacity, fade, end } = meadows[level];
   const grass = new T.MeshLambertMaterial({
     vertexColors: true,
     side: T.DoubleSide,
@@ -267,7 +288,7 @@ export function meadow(
       float tip=max(position.y,0.);
       float wind=sin(dot(root,vec2(.65,.39))+breeze*1.6)+.4*sin(root.x*3.1+breeze*2.3);
       transformed.xz+=vec2(.19,.084)*wind*tip*tip;
-      float edge = smoothstep(20.,32.,distance(root,cameraPosition.xz));
+      float edge = smoothstep(${fade}.,${end}.,distance(root,cameraPosition.xz));
       transformed *= 1.-edge;
       transformed.y -= .16*edge;
     `,
@@ -285,12 +306,12 @@ export function meadow(
     scene.add(m);
     return m;
   }
-  const near = group(meadowTuft(true), grass, 5200);
-  const far = group(meadowTuft(false), grass, 24500);
-  const stones = group(boulder(3, 2), granite, 192);
+  const near = group(meadowTuft(true), grass, capacity[0]);
+  const far = group(meadowTuft(false), grass, capacity[1]);
+  const stones = group(boulder(3, level), granite, capacity[2]);
   near.userData.patchSize = far.userData.patchSize = 10;
   const batches = [near, far, stones];
-  const update = streamCover(batches, 2, jobs, refresh);
+  const update = streamCover(batches, level, jobs, refresh);
   return (eye: T.Vector3Like, time: number) => {
     breeze.value = time;
     return update(eye);
@@ -299,11 +320,11 @@ export function meadow(
 
 function streamCover(
   batches: T.InstancedMesh[],
-  level: number,
+  level: 0 | 1 | 2,
   jobs: MeadowJobs,
   refresh?: () => void,
 ) {
-  const step = level === 2 ? 4 : 6;
+  const step = level ? 4 : 6;
   let last = "",
     sequence = 0;
   for (const mesh of batches) mesh.count = 0;
@@ -315,7 +336,7 @@ function streamCover(
     last = key;
     const request = ++sequence;
     if (
-      level < 2 &&
+      level === 0 &&
       (Math.max(Math.abs(x), Math.abs(z)) <= 145 || eye.y >= 175)
     ) {
       for (const mesh of batches) mesh.count = 0;
@@ -336,19 +357,16 @@ function streamCover(
   };
 }
 
-const density = [38, 108];
+const sparseDensity = 38;
 export function mountainCover(
   scene: T.Scene,
-  quality: Pick<Quality, "detail">,
   grass: T.BufferGeometry,
   paint: T.Material,
   rock: Pick<Model, "geometry" | "material">,
   jobs: MeadowJobs,
   refresh?: () => void,
 ) {
-  const level = quality.detail,
-    count = density[level];
-  const cover = new T.InstancedMesh(grass, paint, count * 36);
+  const cover = new T.InstancedMesh(grass, paint, sparseDensity * 36);
   // Reuse the boulder texture and geometry for small stones.
   const pebbles = new T.InstancedMesh(rock.geometry, rock.material, 36);
   cover.userData.patchSize = 10;
@@ -360,7 +378,7 @@ export function mountainCover(
     scene.add(m);
   }
 
-  return streamCover(batches, level, jobs, refresh);
+  return streamCover(batches, 0, jobs, refresh);
 }
 
 function sparsePatches(count: number) {
@@ -391,15 +409,16 @@ function sparsePatches(count: number) {
 }
 
 const patches = [
-  ...density.map(sparsePatches),
+  sparsePatches(sparseDensity),
+  streamedCells([], 10, (x, z, rand) => meadowCell(x, z, rand, 1), 60),
   streamedCells([], 10, meadowCell, 60),
 ];
-export function meadowMatrices(x: number, z: number, level: number) {
-  const detailed = level === 2;
-  const capacity = detailed ? [5200, 24500, 192] : [density[level] * 36, 36];
+export function meadowMatrices(x: number, z: number, level: 0 | 1 | 2) {
+  const cover = level === 0 ? null : meadows[level];
+  const capacity = cover?.capacity ?? [sparseDensity * 36, 36];
   const batches = capacity.map((n) => new Float32Array(n * 16));
   const counts = capacity.map(() => 0);
-  const reach = [14, 20, 36][level];
+  const reach = cover ? cover.end + 4 : 14;
   const pose = new T.Object3D();
   for (const [a, b, size, angle, h, stone] of patches[level].nearby(
     x,
@@ -407,8 +426,12 @@ export function meadowMatrices(x: number, z: number, level: number) {
     reach,
   )) {
     const d = (a - x) ** 2 + (b - z) ** 2;
-    if (detailed && !stone && d > 20 ** 2 && angle > 3.1) continue;
-    const i = stone ? batches.length - 1 : detailed && d >= 11 ** 2 ? 1 : 0;
+    if (cover && !stone && d > cover.fade ** 2 && angle > 3.1) continue;
+    const i = stone
+      ? batches.length - 1
+      : cover && d >= cover.near ** 2
+        ? 1
+        : 0;
     if (counts[i] === batches[i].length) continue;
     pose.position.set(a, h, b);
     pose.rotation.y = angle;

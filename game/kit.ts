@@ -79,13 +79,13 @@ export async function loadKit(detail: Quality["detail"]) {
   const kit = {} as Kit;
   await Promise.all(
     (Object.keys(models) as ModelName[]).map(async (name) => {
-      // The highest preset builds fractured granite from the crag material.
-      if (detail === 2 && name === "mossy-boulder") return;
+      // Both higher presets build fractured granite from the crag material.
+      if (detail && name === "mossy-boulder") return;
       const path = "../assets/kit/" + name;
       const [buffer, map, normal, distant] = await Promise.all([
         fetch(files[path + detail + ".bin"]).then((r) => r.arrayBuffer()),
         loader.loadAsync(files[path + (detail ? "" : "-small") + ".jpg"]),
-        detail === 2 ? loader.loadAsync(files[path + "-normal.jpg"]) : null,
+        detail ? loader.loadAsync(files[path + "-normal.jpg"]) : null,
         detail && name in species
           ? fetch(files[path + "0.bin"]).then((r) => r.arrayBuffer())
           : null,

@@ -37,6 +37,7 @@ export function valley(
     ? null
     : (...shape) => state.shapes!.push(shape);
   const detailed = quality.detail === 2;
+  const compact = quality.detail === 0;
   let seed = 942;
   const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   const add = <O extends T.Object3D>(o: O, x = 0, y = 0, z = 0) => {
@@ -56,16 +57,18 @@ export function valley(
   const sun = add(new T.DirectionalLight(0xffedce, 3.2), 32, 48, 20);
   scene.add(sun.target);
   sun.castShadow = !!quality.shadows;
+  const extent = detailed ? 46 : 36;
   Object.assign(sun.shadow.camera, {
-    left: -36,
-    right: 36,
-    top: 36,
-    bottom: -36,
+    left: -extent,
+    right: extent,
+    top: extent,
+    bottom: -extent,
     far: 140,
   });
   sun.shadow.camera.updateProjectionMatrix();
   sun.shadow.mapSize.set(quality.shadows, quality.shadows);
-  sun.shadow.normalBias = 0.035;
+  sun.shadow.radius = detailed ? 2 : 1.4;
+  sun.shadow.normalBias = detailed ? 0.023 : 0.035;
   sun.shadow.bias = -0.00015;
   scene.add(new T.HemisphereLight(0xfffaff, 0x9392ba, 1.14));
   scene.fog = new T.FogExp2(0xb6c8d6, 0.00115);
@@ -229,7 +232,7 @@ export function valley(
     quality,
     prepared.needles,
   );
-  if (!detailed)
+  if (compact)
     instances(
       kit((_box, _pole, _oval, _beam, add) =>
         add(
@@ -255,18 +258,18 @@ export function valley(
     [4, 4, 0.72],
   ]) {
     const y = ground(x, z) + 0.35 * s;
-    if (detailed) campRocks.push([x, z, s, x, 0.35]);
+    if (!compact) campRocks.push([x, z, s, x, 0.35]);
     else prop("mossy-boulder", x, z, x, s).position.y = y;
     fixed?.("ball", [0.79 * s], [x, y, z]);
   }
-  if (detailed) {
-    outcrops(campDetails, rocks, textures.granite, 3);
-    outcrops(campDetails, campRocks, textures.granite, 6);
+  if (!compact) {
+    outcrops(campDetails, rocks, textures.granite, detailed ? 4 : 2);
+    outcrops(campDetails, campRocks, textures.granite, detailed ? 8 : 5);
   }
   const grass: Placement[] = [],
     flowers: Placement[] = [],
     gravel: Placement[] = [];
-  for (let i = 0; i < quality.grass; i++) {
+  for (let i = 0; i < quality.campScatter; i++) {
     const r = rand() ** 1.25 * 66,
       a = rand() * 6.28,
       x = r * Math.sin(a),
@@ -279,12 +282,12 @@ export function valley(
     if (d < 2.1 && rand() < 0.5) continue;
     const s = 0.33 + rand() ** 2 * 0.72;
     if (rand() < 0.037) flowers.push([x, z, s, a]);
-    else if (!detailed) grass.push([x, z, s, rand() * 6]);
+    else if (compact) grass.push([x, z, s, rand() * 6]);
   }
   // One tapered triangle per blade, planted at the ground rather than
   // burying the lower half of a rectangular card.
   const tussock =
-    !detailed &&
+    compact &&
     kit((_box, _pole, _oval, _beam, add) => {
       for (let i = -3; i <= 3; i++) {
         const blade = new T.BufferGeometry();
@@ -314,19 +317,42 @@ export function valley(
       }
     });
   if (tussock) instances(tussock, grass, false);
-  const updateCover = !tussock
-    ? meadow(scene, textures.granite, jobs, refresh)
-    : mountainCover(
+  const updateCover = tussock
+    ? mountainCover(
         scene,
-        quality,
         tussock,
-        quality.low ? textures.coat : vegetation,
+        textures.coat,
         textures.kit["mossy-boulder"]!,
         jobs,
         refresh,
-      );
+      )
+    : meadow(scene, textures.granite, jobs, detailed ? 2 : 1, refresh);
   instances(
-    kit((_box, p) => {
+    kit((_box, p, _oval, _beam, add) => {
+      if (!compact) {
+        p(0x587334, 0, 0.18, 0, 0.006, 0.42, 0.003, 4);
+        p(0xe4a324, 0, 0.4, 0, 0.018, 0.024, 0.013, 6);
+        // A shallow cup of overlapping petals and two pointed stem leaves.
+        const petals = detailed ? 10 : 6;
+        for (let i = 0; i < petals; i++) {
+          const angle = (i * Math.PI * 2) / petals;
+          const petal = new T.CircleGeometry(1, detailed ? 6 : 4)
+            .scale(0.029, 0.014, 1)
+            .rotateX(-Math.PI / 2)
+            .translate(0.035, 0, 0)
+            .rotateZ(0.19 + 0.16 * Math.sin(i * 5));
+          add(petal, i % 2 ? 0xfff9db : 0xffebbe, 0, 0.398, 0, 0, angle);
+        }
+        for (let i = 0; i < 2; i++) {
+          const leaf = new T.CircleGeometry(1, 4)
+            .scale(0.075, 0.021, 1)
+            .rotateX(-Math.PI / 2)
+            .translate(0.075, 0, 0)
+            .rotateZ(0.45);
+          add(leaf, 0x7d9835, 0, 0.12 + i * 0.089, 0, 0, i * 2.8);
+        }
+        return;
+      }
       p(0x417337, 0, 0.18, 0, 0.012, 0.39);
       p(0xffb20d, 0, 0.4, 0, 0.024, 0.044, 0.052, 6);
       p(0xfff3bb, 0.08, 0.29, 0, 0.047, 0.09, 0.078, 5);
@@ -334,7 +360,7 @@ export function valley(
     flowers,
     false,
   );
-  if (detailed) {
+  if (!compact) {
     const chips = instances(
       boulder(5, 0).scale(0.065, 0.024, 0.052),
       gravel,

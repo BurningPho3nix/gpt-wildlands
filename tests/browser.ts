@@ -87,7 +87,7 @@ try {
             .getContext("webgl2")!
             .getContextAttributes()!.antialias,
       ),
-      name === "get wrecked",
+      name !== "potato",
     );
     await p.click("#close");
     console.log("Applied without navigation", name);
@@ -122,6 +122,7 @@ try {
   await p.click("#back");
   await p.click("#play");
   await p.waitForSelector("#hud", { timeout: 60000 });
+  assert.ok(await p.locator("#touch").isHidden());
   assert.ok(await build.isVisible());
   await p.waitForTimeout(1200);
   await p.screenshot({ path: "dist/play.png" });
@@ -176,6 +177,7 @@ try {
   await p.waitForSelector("#hud");
   await p.keyboard.press("m");
   await p.waitForSelector("#map");
+  assert.ok(await p.locator("#travel").isHidden());
   const explored = () =>
     p.evaluate(() => {
       const c = document

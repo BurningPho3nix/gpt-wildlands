@@ -6,14 +6,27 @@ Explore 10 × 10 km of alpine terrain at your own pace. Scale Meadow crag, follo
 
 ## Play locally
 
-Use Node.js 22.18+ (22.x) or 24+ and a desktop browser with WebGL 2 and hardware acceleration. From the project directory run
+Use Node.js 22.18+ (22.x) or 24+ and a browser with WebGL 2 and hardware acceleration. From the project directory run
 
 ```sh
 npm ci
 npm run dev
 ```
 
-Open the printed local URL. Click **Explore** or **Continue** to capture the mouse. Escape pauses the simulation and releases the pointer. The game loads its assets locally.
+Open the printed local URL and choose **Explore** or **Continue**. The game loads its assets locally.
+
+## Touch controls
+
+Phones and tablets show touch controls automatically. On a device with both touch and a mouse, tap **Explore** or **Resume** to play by touch.
+
+- Drag the left stick to walk. Push past the ring to sprint. Swipe the scenery with another finger to look around.
+- Tap **Crouch** while sprinting to slide. Hold **Jump** for a higher leap.
+- Face a wall or ladder and tap **Climb**. Steer with the stick, then tap **Release** to drop or **Jump** to push off. Look at nearby gear to pick it up or set it down.
+- Use the camera and lens buttons to change views and zoom. Tap the map to zoom the chart, travel to a site or reset to camp. The pause button saves your outing and opens the menu.
+
+## Keyboard, mouse and gamepad
+
+Click **Explore** or **Continue** to capture the mouse. Escape pauses the simulation and releases the pointer.
 
 | Action | Keyboard and mouse | Standard gamepad during play |
 | --- | --- | --- |
@@ -47,7 +60,7 @@ The original valley is at the center of the 100 km² world. Use these shortcuts 
 
 ## Install and play offline
 
-Open Wildlands online and choose **Install Wildlands** in the top right when your browser offers it. You can also use your browser’s install or **Add to Home Screen** command. The installed game opens in its own window and uses the same keyboard and mouse controls.
+Open Wildlands online and choose **Install Wildlands** in the top right when your browser offers it. You can also use your browser’s install or **Add to Home Screen** command. The installed game opens in its own window with the same controls.
 
 Wait for **Ready offline** before disconnecting. The first visit caches about 50 MB for the whole game, including all three graphics presets. Offline play works in a regular tab too. When **Update ready** appears, close all Wildlands tabs and windows and reopen the game. Updates keep your local save.
 
@@ -90,8 +103,8 @@ Open **Graphics** from the start or pause menu. Choose a preset, wait for the pr
 | Preset | Target hardware | Maximum rendered pixels at 16:9 | Rendering |
 | --- | --- | --- | --- |
 | potato | Raspberry Pi 5 | 1280 × 720 | Fixed pixel budget, simplified lighting, nearby foliage, terrain LOD |
-| normal | AMD laptop | 1920 × 1080 | Adaptive scale, 1024 shadow map, normal maps, layered fir branches |
-| get wrecked | Gaming PC | 2560 × 1440 | Adaptive scale, 3072 shadow map, denser vegetation, higher resolution reflections |
+| normal | AMD laptop (10× Pi 5) | 1920 × 1080 | MSAA, filtered 2048² shadows, 1280 × 720 mirror, animated grass to 23 m, trees to 220 m around camp |
+| get wrecked | Gaming PC (50× Pi 5) | 2560 × 1440 | MSAA, filtered 4096² shadows, 2048 × 1152 mirror, dense grass to 42 m, trees to 350 m around camp |
 
 The two adaptive modes can reduce each dimension to 80% of its starting size. Menus and text render at browser resolution. Actual performance depends on the GPU, driver, browser and scene.
 
@@ -111,6 +124,7 @@ npm run build
 npm run preview
 npx playwright install chromium
 npm run test:browser
+npm run test:mobile
 npm run test:pwa
 npm run test:saves
 ```
@@ -132,7 +146,9 @@ After building, use these options with any preset.
 | `ROUTES=1 node tests/benchmark.ts normal` | Adds third-person, climbing, summit and mirror routes at a 1920 × 1080 viewport. |
 | `ROUTES=1 OUTER=1 node tests/benchmark.ts "get wrecked"` | Includes Juniper hill, Granite crown and Fir shoulder at a 2560 × 1440 viewport. |
 
-When testing on a Pi, the rough 5× laptop and 20× desktop assumptions translate to 12 and 3 measured FPS respectively for a projected 60 FPS. Compare the reported render sizes too, as adaptive modes can shrink on slower hardware. These projections do not measure performance on other GPUs.
+The benchmark prints the Pi 5 reference rate for the selected preset. The 60 FPS target corresponds to 6 FPS on the Pi for normal (10×) and 1.2 FPS for get wrecked (50×), assuming linear scaling. These are planning estimates. Actual frame rates need testing on the target hardware.
+
+For a full-resolution comparison, run `npm run build -- --mode benchmark` before the commands above. This disables adaptive resolution in that build. Check the reported pixel sizes and run `npm run build` again to restore normal adaptive scaling before deploying.
 
 On potato, the renderer submits small scenery batches directly and updates the terrain mesh when the hiker crosses a detail boundary. On normal and get wrecked, it tests 30 m terrain patches and packs visible trees, rocks and ground cover into instance buffers. The main view includes an extra 1.5 m around its edges so small steps can reuse the same lists. Turning, zooming and resizing refresh the view. The mirror and sun use separate lists so an offscreen tree can still cast a shadow or appear in the mirror. These optimizations leave collision geometry and scenery density unchanged.
 
@@ -160,7 +176,7 @@ The game scatters residents across the region using elevation and tree cover. Ne
 
 The walking rigs plant each foot in world space and adapt to the slope. Hares use a separate bounding gait with animated ears, paws and haunches. Animals beyond 32 metres use lighter meshes and less frequent poses. Run `node tests/portraits.ts` after building to capture all six species at each detail level. Set `WALK=1` to capture a side view at 30 frames per second, then run `ffmpeg -framerate 30 -i dist/walk%d.jpg -pix_fmt yuv420p dist/walk.mp4` to review the animals in motion.
 
-The procedural conifers use a shared needle texture for layered branches and distant silhouettes. On **get wrecked**, the trees have flared trunks, furrowed bark and drooping sprays with varied needle colours. Grass grows in seeded patches along the trail and across the foothills, thinning above the tree line. Nearby blades curve in the breeze. The boulders use fractured shapes, granite normal maps, patches of moss and loose chips. Climbing surfaces and collisions stay the same across presets.
+The procedural conifers use a shared needle texture for layered branches and distant silhouettes. On **normal** and **get wrecked**, the trees have flared trunks, furrowed bark and drooping sprays with varied needle colours. Grass grows in seeded patches along the trail and across the foothills, thinning above the tree line. Nearby blades curve in the breeze. The boulders use fractured shapes, granite normal maps, patches of moss and loose chips. Rock and snow cover vary with elevation and slope. **Get wrecked** adds normal-mapped rock faces on the mountains, finer branches, a wider shadow area and sharper reflections. Climbing surfaces and collisions stay the same across presets.
 
 ## Asset credits
 

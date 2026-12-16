@@ -34,6 +34,7 @@ import { V } from "./models.ts";
 import { valley } from "./valley.ts";
 import { surfaces } from "./surfaces.ts";
 import { prepareOffline } from "./pwa.ts";
+import { touchControls } from "./touch.ts";
 
 type View = Awaited<ReturnType<typeof buildView>>;
 
@@ -83,8 +84,7 @@ async function buildView(name: Preset, canvas: HTMLCanvasElement) {
     powerPreference: "high-performance",
   });
   renderer.shadowMap.enabled = !!quality.shadows;
-  renderer.shadowMap.type =
-    quality.detail === 2 ? T.PCFShadowMap : T.BasicShadowMap;
+  renderer.shadowMap.type = quality.low ? T.BasicShadowMap : T.PCFShadowMap;
   renderer.outputColorSpace = T.SRGBColorSpace;
   const display = resolution(renderer, name);
   return {
@@ -128,6 +128,22 @@ settings(changeGraphics);
 const storage = browserStorage();
 const saved = readOuting(storage);
 const chart = fieldMap(storage);
+const touch = touchControls({
+  look(dx, dy) {
+    const sensitivity =
+      ((touch.zoom ? 0.4 : 1) * Math.PI) / Math.min(600, innerWidth * 0.75);
+    look(dx, dy, sensitivity);
+  },
+  pause,
+  map: toggleMap,
+  magnify: chart.magnify,
+  travel,
+  view: () => {
+    chase = !chase;
+  },
+  jump: () => actions.push("jump"),
+  pickup: () => actions.push("pickup"),
+});
 $("graphics").onclick = () => {
   $("options").hidden = false;
   document.querySelector("nav")!.hidden = true;
@@ -196,7 +212,7 @@ function advance(elapsed: number) {
   const sent = generation;
   const input = {
     elapsed: elapsedPending,
-    keys: [...keys, ...padKeys],
+    keys: [...keys, ...padKeys, ...touch.keys],
     stick,
     yaw,
     pitch,
@@ -264,9 +280,23 @@ function sound(f: number, length: number, level = 0.05, end = f / 2) {
   o.stop(now + length);
 }
 function reset() {
+  touch.reset();
   yaw = pitch = 0;
   zoom = false;
   actions.push("reset");
+}
+function toggleMap() {
+  touch.release();
+  chart.toggle();
+}
+function travel(index: number) {
+  $("map").hidden = true;
+  if (index === -1) return reset();
+  touch.reset();
+  const [, x, z] = sites[index];
+  actions.push(index);
+  pitch = 0;
+  yaw = index && index < 6 ? Math.atan2(x, z) : 0;
 }
 function save() {
   if (!running || loading) return;
@@ -285,12 +315,13 @@ function save() {
 setInterval(save, 5000);
 addEventListener("pagehide", save);
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) save();
+  if (document.hidden) pause();
 });
 function pause() {
   if (!running) return;
   save();
   running = false;
+  touch.release();
   keys.clear();
   actions.length = elapsedPending = 0;
   zoom = false;
@@ -308,7 +339,7 @@ function start() {
   started = running = true;
   $("menu").hidden = true;
   $("hud").hidden = false;
-  view.canvas.requestPointerLock()?.catch(pause);
+  if (!touch.enabled) view.canvas.requestPointerLock()?.catch(pause);
 }
 $("help").onclick = () => {
   $("instructions").hidden = false;
@@ -320,11 +351,12 @@ $("back").onclick = () => {
 };
 $("play").onclick = start;
 document.addEventListener("pointerlockchange", () => {
-  if (!document.pointerLockElement) pause();
+  if (!touch.enabled && !document.pointerLockElement) pause();
 });
 addEventListener("blur", () => {
   if (running) {
-    document.exitPointerLock();
+    if (touch.enabled && document.activeElement === $("travel")) return;
+    document.exitPointerLock?.();
     pause();
   }
 });
@@ -332,25 +364,24 @@ addEventListener("keydown", (e) => {
   if (!running || e.repeat) return;
   keys.add(e.code);
   if (e.code === "Escape") {
-    document.exitPointerLock();
+    document.exitPointerLock?.();
     pause();
   }
   if (e.code === "KeyV") chase = !chase;
-  if (e.code === "KeyM") chart.toggle();
+  if (e.code === "KeyM") toggleMap();
   if (e.code === "Space") actions.push("jump");
   if (e.code === "KeyR") reset();
   if (/^Digit[1-9]$/.test(e.code)) {
     const digit = Number(e.code.slice(5));
-    const index = e.shiftKey && digit <= 4 ? 8 + digit : digit - 1;
-    const [, x, z] = sites[index];
-    $("map").hidden = true;
-    actions.push(index);
-    pitch = 0;
-    yaw = index && index < 6 ? Math.atan2(x, z) : 0;
+    travel(e.shiftKey && digit <= 4 ? 8 + digit : digit - 1);
   }
   if (e.code === "KeyE") actions.push("pickup");
 });
 addEventListener("keyup", (e) => keys.delete(e.code));
+function look(dx: number, dy: number, sensitivity: number) {
+  yaw -= dx * sensitivity;
+  pitch = T.MathUtils.clamp(pitch - dy * sensitivity, -1.47, 1.47);
+}
 addEventListener("mousemove", (e) => {
   if (
     !running ||
@@ -358,9 +389,7 @@ addEventListener("mousemove", (e) => {
     Math.abs(e.movementX) + Math.abs(e.movementY) > 450
   )
     return;
-  const sensitivity = zoom ? 0.00085 : 0.0021;
-  yaw -= e.movementX * sensitivity;
-  pitch = T.MathUtils.clamp(pitch - e.movementY * sensitivity, -1.47, 1.47);
+  look(e.movementX, e.movementY, zoom ? 0.00085 : 0.0021);
 });
 function bindMouse(canvas: HTMLCanvasElement) {
   canvas.oncontextmenu = (e) => e.preventDefault();
@@ -416,8 +445,8 @@ function controller(elapsed: number) {
     (p) => p?.mapping === "standard",
   );
   padKeys.clear();
-  stick.setScalar(0);
-  padZoom = false;
+  stick.set(touch.x, 0, touch.z);
+  padZoom = touch.enabled && touch.zoom;
   if (!gamepad) {
     previous = [];
     return;
@@ -428,8 +457,9 @@ function controller(elapsed: number) {
     (Math.sign(gamepad.axes[i]) *
       Math.max(0, Math.abs(gamepad.axes[i]) - 0.15)) /
     0.85;
-  stick.set(axis(0), 0, axis(1));
-  padZoom = buttons[6];
+  stick.x += axis(0);
+  stick.z += axis(1);
+  padZoom ||= buttons[6];
   const speed = elapsed * (padZoom ? 1.14 : 2.7);
   yaw -= axis(2) * speed;
   pitch = T.MathUtils.clamp(pitch - axis(3) * speed, -1.47, 1.47);
@@ -440,10 +470,10 @@ function controller(elapsed: number) {
   if (buttons[7]) padKeys.add("KeyF");
   if (buttons[0]) padKeys.add("Space");
   if (tapped(3)) chase = !chase;
-  if (tapped(4)) chart.toggle();
+  if (tapped(4)) toggleMap();
   if (tapped(8)) reset();
   if (tapped(9)) {
-    document.exitPointerLock();
+    document.exitPointerLock?.();
     pause();
   }
   previous = buttons;
@@ -515,21 +545,24 @@ function frame(now: number) {
       );
       label(
         "hint",
-        climb
-          ? state.waiting
-            ? "Hold F to resume climbing   ·   Space to push off"
-            : climb.ledge
-              ? "Pulling up"
-              : "W S  Climb   ·   A D  Traverse   ·   Space  Push off"
-          : state.carrying
-            ? "E  Set down"
-            : state.canClimb
-              ? "Hold F  ·  Climb"
-              : state.pickup
-                ? "E   Pick up"
-                : "",
+        touch.enabled
+          ? touch.update(state, chase)
+          : climb
+            ? state.waiting
+              ? "Hold F to resume climbing   ·   Space to push off"
+              : climb.ledge
+                ? "Pulling up"
+                : "W S  Climb   ·   A D  Traverse   ·   Space  Push off"
+            : state.carrying
+              ? "E  Set down"
+              : state.canClimb
+                ? "Hold F  ·  Climb"
+                : state.pickup
+                  ? "E   Pick up"
+                  : "",
       );
-      const hideCursor = !!climb || (!state.carrying && !$("hint").textContent);
+      const hideCursor =
+        !!climb || !(state.carrying || state.pickup || state.canClimb);
       if ($("cursor").hidden !== hideCursor) $("cursor").hidden = hideCursor;
       label(
         "status",
@@ -545,6 +578,7 @@ function frame(now: number) {
   requestAnimationFrame(frame);
 }
 async function loadOuting(outing: Outing | null) {
+  touch.reset();
   const request = ++generation;
   loading = true;
   actions.length = elapsedPending = 0;

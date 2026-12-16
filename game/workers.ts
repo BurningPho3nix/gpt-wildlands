@@ -131,7 +131,7 @@ export async function prepareScenery(
     state.horizon,
     state.land,
     state.needles,
-    Promise.all(cragSites.map((site) => jobs("cliff", site, detail === 2))),
+    Promise.all(cragSites.map((site) => jobs("cliff", site, detail > 0))),
   ]);
   return { far: horizon.clone(), land, needles, cliffs };
 }

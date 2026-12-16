@@ -183,7 +183,10 @@ export function fieldMap(storage: SaveStorage | null) {
   const labels = sites.map(([name], i) => {
     const label = document.createElement("span");
     label.className = "site";
-    label.textContent = (i < 9 ? i + 1 : "⇧" + (i - 8)) + "  " + name;
+    const shortcut = document.createElement("span");
+    shortcut.className = "desktop-only";
+    shortcut.textContent = (i < 9 ? i + 1 : "⇧" + (i - 8)) + "  ";
+    label.append(shortcut, name);
     label.title = name;
     el("sheet").append(label);
     return label;
@@ -271,6 +274,7 @@ export function fieldMap(storage: SaveStorage | null) {
   return {
     track,
     show,
+    magnify,
     save: () => data.save(),
     archive: () => data.archive(),
     reload() {

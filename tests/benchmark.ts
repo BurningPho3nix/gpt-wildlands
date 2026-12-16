@@ -1,4 +1,4 @@
-import { isPreset } from "../game/quality.ts";
+import { isPreset, profiles } from "../game/quality.ts";
 import { instrumentGpu } from "./gpu-stats.ts";
 import { writeFileSync } from "node:fs";
 import { chromium } from "playwright";
@@ -13,7 +13,11 @@ declare global {
 const preset = process.argv[2] || "potato";
 if (!isPreset(preset)) throw Error("Unknown graphics preset");
 const server = await preview({ preview: { host: "127.0.0.1", port: 4177 } });
-const width = { potato: 1280, normal: 1920, "get wrecked": 2560 }[preset];
+const { pixels, piMultiplier } = profiles[preset];
+const width = Math.sqrt((pixels * 16) / 9);
+console.log(
+  `Pi 5 reference for 60 FPS at ${piMultiplier}× throughput: ${60 / piMultiplier} FPS`,
+);
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM_PATH,
   headless: true,
@@ -97,7 +101,7 @@ try {
       });
   });
   await page.goto(server.resolvedUrls!.local[0]);
-  await page.waitForSelector("#play:enabled");
+  await page.waitForSelector("#play:enabled", { timeout: 120000 });
   console.log(
     await page.evaluate(() => {
       const gl = document.querySelector("canvas")!.getContext("webgl2")!;

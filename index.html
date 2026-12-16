@@ -70,7 +70,16 @@
         <button id="close">Back</button>
       </section>
       <section id="instructions" hidden>
-        <p>
+        <p class="touch-only">
+          Drag the stick to walk. Push past the ring to sprint.<br />
+          Swipe the scenery to look around. Tap the lens to zoom and the camera
+          to switch views.<br />
+          Tap Crouch while sprinting to slide. Hold Jump for a higher leap.<br />
+          Tap Climb near a wall or ladder, then steer with the stick. Tap Jump
+          to push off.<br />
+          Look at gear to pick it up. Open the map to travel or reset to camp.
+        </p>
+        <p class="desktop-only">
           WASD · Move &nbsp; / &nbsp; Mouse · Look &nbsp; / &nbsp; Shift ·
           Sprint<br />Space · Jump &nbsp; / &nbsp; C · Crouch or slide<br />
           Hold F · Grip rock or ladder &nbsp; / &nbsp; Space · Push off<br />
@@ -108,6 +117,54 @@
       <div id="status"></div>
       <div id="bearing"></div>
       <div id="cursor" hidden></div>
+      <div id="touch" class="touch-only">
+        <div id="look"></div>
+        <div id="tools">
+          <button
+            id="touch-view"
+            aria-label="Switch camera"
+            aria-pressed="false"
+          >
+            <svg viewBox="0 0 24 24">
+              <path d="M3 7h4l2-3h6l2 3h4v13H3Z" />
+              <circle cx="12" cy="13" r="4" />
+            </svg>
+          </button>
+          <button id="touch-zoom" aria-label="Zoom" aria-pressed="false">
+            <svg viewBox="0 0 24 24">
+              <circle cx="10" cy="10" r="7" />
+              <path d="m15 15 6 6M7 10h6m-3-3v6" />
+            </svg>
+          </button>
+          <button id="touch-map" aria-label="Open map">
+            <svg viewBox="0 0 24 24">
+              <path d="m2 6 7-3 6 3 7-3v15l-7 3-6-3-7 3ZM9 3v15m6-12v15" />
+            </svg>
+          </button>
+          <button id="touch-pause" aria-label="Pause">
+            <svg viewBox="0 0 24 24">
+              <path stroke-width="4" d="M8 5v14m8-14v14" />
+            </svg>
+          </button>
+        </div>
+        <div id="joystick" aria-label="Move">
+          <i></i>
+        </div>
+        <div id="moves">
+          <button id="touch-climb" hidden>Climb</button>
+          <button id="touch-carry" hidden>Pick up</button>
+          <button id="touch-crouch" aria-pressed="false">
+            <svg viewBox="0 0 24 24"><path d="m5 7 7 7 7-7M4 19h16" /></svg>
+            <span>Crouch</span>
+          </button>
+          <button id="touch-jump">
+            <svg viewBox="0 0 24 24">
+              <path d="m4 12 8-8 8 8m-8-8v13M6 21h12" />
+            </svg>
+            Jump
+          </button>
+        </div>
+      </div>
       <div id="map" hidden>
         <header><strong>Cedar Pass</strong><span id="coverage"></span></header>
         <div id="sheet">
@@ -120,8 +177,16 @@
           <span id="north">N ↑</span>
           <span id="scale"></span>
         </div>
-        <footer>
+        <footer class="desktop-only">
           <span>Scroll or + / − to zoom</span><span>M &nbsp; Close</span>
+        </footer>
+        <footer class="touch-only">
+          <button id="map-out" aria-label="Zoom out">−</button>
+          <button id="map-in" aria-label="Zoom in">+</button>
+          <select id="travel" aria-label="Fast travel">
+            <option value="" disabled selected>Travel</option>
+          </select>
+          <button id="map-close">Close</button>
         </footer>
       </div>
       <div id="hint"></div>

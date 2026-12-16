@@ -97,7 +97,6 @@ export function rig(
   const original: T.MeshStandardMaterial = body.material;
   const bone = Object.fromEntries(body.skeleton.bones.map((b) => [b.name, b]));
   const surface = quality.low ? compactSkin(body, original.map) : original;
-  if (quality.detail === 1) original.normalMap = null;
   body.material = surface;
   body.material.side = T.DoubleSide;
   body.castShadow = body.receiveShadow = true;
