@@ -104,7 +104,7 @@ Open **Graphics** from the start or pause menu. Choose a preset, wait for the pr
 | --- | --- | --- | --- |
 | potato | Raspberry Pi 5 | 1280 × 720 | Fixed pixel budget, simplified lighting, nearby foliage, terrain LOD |
 | normal | 50× Pi 5 | 2560 × 1440 | MSAA, filtered 4096² shadows, 2048 × 1152 mirror, dense grass to 42 m, trees to 350 m around camp |
-| get wrecked | 200× Pi 5 | 3840 × 2160 | MSAA, filtered shadows up to 6144², 3072 × 1728 mirror, wildflower patches, grass to 55 m, trees to 720 m around camp |
+| get wrecked | 400× Pi 5 | 3840 × 2160 | MSAA, filtered shadows up to 6144², 3072 × 1728 mirror, contact shadows, light shafts, meadow cover to 65 m, trees to 1 km around camp |
 
 The two adaptive modes can reduce each dimension to 80% of its starting size. Menus and text render at browser resolution. Actual performance depends on the GPU, driver, browser and scene.
 
@@ -135,7 +135,7 @@ Serve the contents of `dist/` over HTTP. Browser tests capture screenshots there
 
 ### Performance checks
 
-Run `npm run benchmark` for a 720p walk on Linux with X11 or Xwayland. The harness disables frame limiting and vsync in Playwright Chromium, counts completed WebGL fences, reports the actual render size each second and captures each scene after sampling. It lists active workers and reports main-thread CPU time per completed frame. The camp walk samples potato for 8 seconds, normal for 10 seconds and get wrecked for 40 seconds to capture more completed frames on slower devices. Throughput can differ from displayed frame rates.
+Run `npm run benchmark` for a 720p walk on Linux with X11 or Xwayland. The harness disables frame limiting and vsync in Playwright Chromium, counts completed WebGL fences, reports the actual render size each second and captures each scene after sampling. It lists active workers and reports main-thread CPU time per completed frame. The camp walk samples potato for 8 seconds, normal for 10 seconds and get wrecked for 80 seconds to capture more completed frames on slower devices. Throughput can differ from displayed frame rates.
 
 After building, use these options with any preset.
 
@@ -146,7 +146,7 @@ After building, use these options with any preset.
 | `ROUTES=1 node tests/benchmark.ts normal` | Adds third-person, climbing, summit and mirror routes at a 2560 × 1440 viewport. |
 | `ROUTES=1 OUTER=1 node tests/benchmark.ts "get wrecked"` | Includes Juniper hill, Granite crown and Fir shoulder at a 3840 × 2160 viewport. |
 
-The benchmark prints the Pi 5 reference rate for the selected preset. The 60 FPS target corresponds to 1.2 FPS on the Pi for normal (50×) and 0.3 FPS for get wrecked (200×), assuming linear scaling. These are planning estimates. Actual frame rates need testing on the target hardware.
+The benchmark prints the Pi 5 reference rate for the selected preset. The 60 FPS target corresponds to 1.2 FPS on the Pi for normal (50×) and 0.15 FPS for get wrecked (400×), assuming linear scaling. These are planning estimates. Actual frame rates need testing on the target hardware.
 
 For a full-resolution comparison, run `npm run build -- --mode benchmark` before the commands above. This disables adaptive resolution in that build. Check the reported pixel sizes and run `npm run build` again to restore normal adaptive scaling before deploying.
 
@@ -176,7 +176,11 @@ The game scatters residents across the region using elevation and tree cover. Ne
 
 The walking rigs plant each foot in world space and adapt to the slope. Hares use a separate bounding gait with animated ears, paws and haunches. Animals beyond 32 metres use lighter meshes and less frequent poses. Run `node tests/portraits.ts` after building to capture all six species at each detail level. Set `WALK=1` to capture a side view at 30 frames per second, then run `ffmpeg -framerate 30 -i dist/walk%d.jpg -pix_fmt yuv420p dist/walk.mp4` to review the animals in motion.
 
-The procedural conifers use a shared needle texture for layered branches and distant silhouettes. On **normal** and **get wrecked**, the trees have flared trunks, furrowed bark and drooping sprays with varied needle colours. Grass grows in seeded patches along the trail and across the foothills, thinning above the tree line. Nearby blades curve in the breeze. The boulders use fractured shapes, granite normal maps, patches of moss and loose chips. Rock and snow cover vary with elevation and slope. Both presets use detailed mountain rock, wildlife and hiker models. **Get wrecked** adds moving clouds that shade the slopes below, valley mist, distant tree shadows, extra layers of hanging branches and patches of lupines. The renderer samples detailed mountain tiles out to 1.75 km along each axis and distant ridges out to 2.25 km around the streaming centre. Climbing surfaces and collisions stay the same across presets.
+The procedural conifers use a shared needle texture for layered branches and distant silhouettes. On **normal** and **get wrecked**, the trees have flared trunks, furrowed bark and drooping sprays with varied needle colours. Grass grows in seeded patches along the trail and across the foothills, thinning above the tree line. Nearby blades curve in the breeze. The boulders use fractured shapes, granite normal maps, patches of moss and loose chips. Rock and snow cover vary with elevation and slope. Both presets use detailed mountain rock, wildlife and hiker models.
+
+**Get wrecked** renders the main scene into a multisampled buffer with half-float colour on supported GPUs. A depth pass over that image adds contact shadows. A quarter-resolution pass traces sunlight through gaps in the canopy and softens highlights before the image is displayed. The mirror stays independent of those effects.
+
+A scenery worker traces the sun across the 10 m elevation grid to shade valleys behind ridges. Layered clouds drift over the slopes, mist collects in low ground, and snow settles on exposed ridges according to the slope and the rock underneath. Wind moves the crowns of the conifers and patches of ferns, lupines and golden oat grass. The renderer samples detailed mountain tiles out to 1.75 km along each axis and distant ridges out to 2.25 km around the streaming centre. Climbing surfaces and collisions stay the same across presets.
 
 ## Asset credits
 

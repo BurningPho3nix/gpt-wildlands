@@ -59,7 +59,7 @@ export function valley(
     textures.light?.sun.clone().multiplyScalar(118) ?? V(32, 48, 20);
   const sun = add(
     ultra
-      ? new T.DirectionalLight(0xffe1ae, 5.2)
+      ? new T.DirectionalLight(0xffdfa1, 6.15)
       : new T.DirectionalLight(0xffedce, 3.2),
   );
   sun.position.copy(offset);
@@ -80,10 +80,10 @@ export function valley(
   sun.shadow.bias = -0.00015;
   scene.add(
     ultra
-      ? new T.HemisphereLight(0xcbe4ff, 0x988875, 1.32)
+      ? new T.HemisphereLight(0xcbe4ff, 0xb29b81, 1.56)
       : new T.HemisphereLight(0xfffaff, 0x9392ba, 1.14),
   );
-  scene.fog = new T.FogExp2(0xb6c8d6, 0.00115);
+  scene.fog = new T.FogExp2(0xb6c8d6, ultra ? 0.00138 : 0.00115);
 
   const updateMountains = highlands(
     scene,
@@ -243,6 +243,7 @@ export function valley(
     scene,
     quality,
     prepared.needles,
+    textures.light,
   );
   if (compact)
     instances(

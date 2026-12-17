@@ -1,3 +1,4 @@
+import type { alpineLight } from "./alpine.ts";
 import type { Placement } from "./world.ts";
 import type { streamedCells } from "./spatial.ts";
 import type { Quality } from "./quality.ts";
@@ -218,6 +219,7 @@ export function forest(
   scene: T.Scene,
   quality: Quality,
   pixels: Uint8ClampedArray<ArrayBuffer>,
+  light?: ReturnType<typeof alpineLight>,
 ) {
   const needles = branchTexture(pixels);
   const ultra = !!quality.ultra;
@@ -225,14 +227,40 @@ export function forest(
   const detailed = !quality.low;
   const distant = distantTexture(detailed, needles).clone();
   const batches: T.InstancedMesh[] = [];
+  function foliageMaterial(mat: T.Material) {
+    if (light) {
+      const shade = mat.onBeforeCompile.bind(mat);
+      mat.onBeforeCompile = (shader, renderer) => {
+        shade(shader, renderer);
+        shader.uniforms.clock = light.uniforms.clock;
+        shader.uniforms.ridges = light.uniforms.ridges;
+        shader.vertexShader =
+          "uniform float clock; uniform sampler2D ridges;\n" +
+          shader.vertexShader.replace(
+            "#include <begin_vertex>",
+            `
+          #include <begin_vertex>
+          vec2 root=instanceMatrix[3].xz;
+          // Low branches move less than the tips. Gusts cross entire stands.
+          float sway=sin(dot(root,vec2(.42,.28))+clock*1.6)+.32*sin(clock*2.7+position.y);
+          float crown=max(position.y,0.)*.11;
+          transformed.xz+=vec2(.078,.032)*sway*crown*crown;
+          float shade=texture2D(ridges,root/${light.uniforms.ridges.value.image.width * 10}.+.5).r;
+          vColor.rgb*=mix(vec3(1.),vec3(.39,.52,.67),shade);
+          `,
+          );
+      };
+    }
+    return mat;
+  }
   function batch(
     geo: T.BufferGeometry,
     mat: T.Material,
     shadow: boolean,
     tier: number,
   ) {
-    // A 762 m outer radius can touch 17 × 17 cells of up to 36 trees.
-    const capacity = ultra && !shadow ? 12288 : 2048;
+    // A 1042 m outer radius can touch 22 × 22 cells of up to 36 trees.
+    const capacity = ultra && !shadow ? 18000 : 2048;
     const m = new T.InstancedMesh(geo, mat, capacity);
     m.castShadow = m.receiveShadow = shadow;
     m.frustumCulled = false;
@@ -264,13 +292,15 @@ export function forest(
       distant.colorSpace = T.SRGBColorSpace;
       batch(
         geo,
-        new T.MeshBasicMaterial({
-          map: distant,
-          vertexColors: true,
-          alphaTest: 0.14,
-          alphaToCoverage: true,
-          side: T.DoubleSide,
-        }),
+        foliageMaterial(
+          new T.MeshBasicMaterial({
+            map: distant,
+            vertexColors: true,
+            alphaTest: 0.14,
+            alphaToCoverage: true,
+            side: T.DoubleSide,
+          }),
+        ),
         false,
         4,
       );
@@ -302,8 +332,8 @@ export function forest(
           "#include <opaque_fragment>",
           `
           float back = max(0.,dot(normalize(vViewPosition),-directionalLights[0].direction));
-          outgoingLight *= vec3(.82,.76,.83);
-          outgoingLight += diffuseColor.rgb * vec3(1.,.92,.51) * (.045 + .35*back*back);
+          outgoingLight *= vec3(.71,.63,.74);
+          outgoingLight += diffuseColor.rgb * vec3(1.,.92,.51) * (.026 + .31*back*back);
           #include <opaque_fragment>
         `,
         );
@@ -340,7 +370,7 @@ export function forest(
       trunks.bumpMap = trunkMap;
       trunks.bumpScale = 0.035;
     }
-    const mid = ultra ? 22 : [6, 9, 17][quality.detail];
+    const mid = ultra ? 26 : [6, 9, 17][quality.detail];
     const tiers = [quality.branches, mid].map((levels, tier) => {
       if (detailed) return spruceCrown(levels, random, !tier, ultra);
       const branches = [];
@@ -382,6 +412,7 @@ export function forest(
       return mergeGeometries(branches);
     });
     batch(trunk, trunks, true, 0);
+    foliageMaterial(mat);
     for (const tier of tiers) batch(tier, mat, true, 3);
   }
   // One set of instance buffers per detail level, repopulated on cell changes.

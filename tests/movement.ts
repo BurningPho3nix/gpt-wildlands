@@ -73,6 +73,8 @@ import {
   meadowCell,
   meadowTuft,
   lupine,
+  fern,
+  oatGrass,
 } from "../game/understory.ts";
 import {
   cropReflection,
@@ -1298,6 +1300,8 @@ test("detailed foliage and granite have complete geometry and retain the climb s
     meadowTuft(false),
     meadowTuft(true, true),
     lupine(),
+    fern(),
+    oatGrass(),
   ]) {
     for (const a of Object.values(g.attributes)) {
       assert.equal(a.count, g.attributes.position.count);
@@ -1330,25 +1334,28 @@ test("normal and get wrecked stream distinct meadows while potato keeps static c
     assert.ok(near.count > 0 && far.count > near.count && stones.count > 0);
     assert.ok(near.count + far.count > previous);
     previous = near.count + far.count;
-    const flowers = scene.children[3];
-    if (level === 2) {
+    const plants = scene.children.slice(3);
+    assert.equal(plants.length, level === 2 ? 3 : 0);
+    for (const plant of plants) {
       assert.ok(
-        flowers instanceof InstancedMesh &&
-          flowers.count > 0 &&
-          flowers.count < flowers.instanceMatrix.count,
+        plant instanceof InstancedMesh &&
+          plant.count > 0 &&
+          plant.count < plant.instanceMatrix.count,
       );
-      for (let i = 0; i < flowers.count; i++) {
+      for (let i = 0; i < plant.count; i++) {
         const point = V().setFromMatrixPosition(
-          new Matrix4().fromArray(flowers.instanceMatrix.array, 16 * i),
+          new Matrix4().fromArray(plant.instanceMatrix.array, 16 * i),
         );
         assert.ok(Math.abs(point.x - trail(point.z)) >= 1.6);
+        assert.ok(Math.abs(point.y - elevation(point.x, point.z)) < 0.001);
       }
-    } else assert.equal(flowers, undefined);
+    }
     for (const mesh of [near, far, stones])
       assert.ok(mesh.count < mesh.instanceMatrix.count);
     await update(V(40, 290, -660), 1);
     assert.equal(near.count + far.count, 0);
-    if (flowers instanceof InstancedMesh) assert.equal(flowers.count, 0);
+    for (const plant of plants)
+      assert.ok(plant instanceof InstancedMesh && plant.count === 0);
   }
 });
 
@@ -1761,7 +1768,11 @@ test("cloud lighting and canopy shade stay anchored when the camera moves", asyn
   assert.equal(clouds.length, 1024 * 1024);
   assert.ok(clouds.some((c) => c < 80) && clouds.some((c) => c > 175));
   const trees = streamedCells<Placement>([[1, 2, 1.3, 1]], 100, () => []);
-  const light = alpineLight(clouds);
+  const shadows = await local("ridges");
+  assert.equal(shadows.length, 1001 ** 2);
+  assert.equal(shadows[500 * 1001 + 500], 0);
+  assert.ok(shadows.includes(255));
+  const light = alpineLight(clouds, shadows);
   const canopy = light.uniforms.canopy.value;
   light.update({ x: 0, z: 0 }, 1, trees);
   const data = canopy.image.data;
@@ -1783,13 +1794,14 @@ test("graphics budgets preserve resolution targets and scale with the Pi referen
   const tiers = [profiles.potato, profiles.normal, profiles["get wrecked"]];
   assert.deepEqual(
     tiers.map((q) => 60 / q.piMultiplier),
-    [60, 1.2, 0.3],
+    [60, 1.2, 0.15],
   );
   assert.deepEqual(
     tiers.map((q) => q.pixels),
     [1280 * 720, 2560 * 1440, 3840 * 2160],
   );
   assert.deepEqual(profiles.normal.treeRange, [42, 94, 350]);
+  assert.deepEqual(profiles["get wrecked"].treeRange, [65, 190, 1000]);
   assert.equal(profiles.normal.detail, 2);
   assert.equal(profiles.normal.shadows, 4096);
   assert.equal(profiles.normal.mirror, 2048);

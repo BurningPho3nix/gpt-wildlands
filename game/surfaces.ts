@@ -18,7 +18,7 @@ export type Textures = Awaited<ReturnType<typeof surfaces>> & { kit: Kit };
 export async function surfaces(
   scene: T.Scene,
   quality: Quality,
-  clouds?: Promise<Uint8Array>,
+  lighting?: Promise<[Uint8Array, Uint8Array]>,
 ) {
   const loader = new T.TextureLoader();
   const [
@@ -44,7 +44,7 @@ export async function surfaces(
     quality.low ? null : loader.loadAsync(grain),
     loader.loadAsync(quality.low ? rockSmall : rock),
     quality.low ? null : loader.loadAsync(rockNormals),
-    clouds,
+    lighting,
   ]);
   for (const t of [sky, leaf, dirt, map, graniteMap])
     t.colorSpace = T.SRGBColorSpace;
@@ -65,7 +65,7 @@ export async function surfaces(
   // Keep the full panorama for the sky, but prefilter a small copy for rough surfaces.
   // The panorama follows the eye. Fade the photographed ground into distant haze.
   sky.colorSpace = T.NoColorSpace;
-  const light = field && alpineLight(field);
+  const light = field && alpineLight(...field);
   const dome = new T.Mesh(
     new T.SphereGeometry(3550, 48, 30).scale(-1, 1, 1),
     light

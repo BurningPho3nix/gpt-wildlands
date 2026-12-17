@@ -70,6 +70,24 @@ try {
   async function changePreset(name: import("../game/quality.ts").Preset) {
     await p.click("#graphics");
     const selected = p.locator("#presets button").filter({ hasText: name });
+    if (name === "get wrecked") {
+      // The alpine passes run after the scene has been multisampled. Check
+      // the scene framebuffer while it is bound, not the presentation canvas.
+      await p.evaluate(() => {
+        const proto = WebGL2RenderingContext.prototype;
+        const clear = proto.clear;
+        proto.clear = function (mask) {
+          if (
+            mask & this.COLOR_BUFFER_BIT &&
+            this.getParameter(this.SAMPLES) >= 4
+          ) {
+            (this.canvas as HTMLCanvasElement).dataset.msaa = "true";
+            proto.clear = clear;
+          }
+          clear.call(this, mask);
+        };
+      });
+    }
     await selected.click();
     await p.waitForSelector("#close:enabled");
     assert.equal(
@@ -87,8 +105,10 @@ try {
             .getContext("webgl2")!
             .getContextAttributes()!.antialias,
       ),
-      name !== "potato",
+      name === "normal",
     );
+    if (name === "get wrecked")
+      assert.equal(await p.getAttribute("#view", "data-msaa"), "true");
     await p.click("#close");
     console.log("Applied without navigation", name);
   }

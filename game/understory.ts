@@ -140,7 +140,8 @@ export function meadowTuft(near: boolean, ultra = false) {
     const a = i * 2.4,
       dx = Math.sin(a),
       dz = Math.cos(a);
-    const height = 0.135 + 0.2 * (1 + Math.sin(5.1 * i + 1)) * 0.5;
+    const height =
+      (ultra ? 0.165 : 0.135) + 0.2 * (1 + Math.sin(5.1 * i + 1)) * 0.5;
     const spread = 0.028 + 0.015 * i;
     const width = near ? 0.009 : 0.016;
     const start = pos.length / 3;
@@ -156,7 +157,7 @@ export function meadowTuft(near: boolean, ultra = false) {
           dz * offset - side * dx * halfWidth,
         );
         normals.push(dx * 0.48, 0.875, dz * 0.48);
-        const value = 0.135 + 0.865 * t;
+        const value = ultra ? 0.063 + 0.937 * t : 0.135 + 0.865 * t;
         colors.push(
           value * (straw ? 0.56 : 0.2),
           value * (straw ? 0.44 : 0.33),
@@ -223,6 +224,99 @@ export function lupine() {
   }, 0);
 }
 
+// A rosette of arched fronds. Each pair of leaflets tapers away from
+// the central stem and folds along a raised midrib to catch grazing light.
+export function fern() {
+  const pos: number[] = [],
+    colors: number[] = [],
+    indices: number[] = [];
+  for (let f = 0; f < 9; f++) {
+    const angle = f * 2.4,
+      dx = Math.sin(angle),
+      dz = Math.cos(angle);
+    const length = 0.32 + (0.22 * (f % 4)) / 3;
+    const rise = 0.28 + 0.13 * Math.sin(f * 13.7);
+    function point(t: number, side: number, y: number, brightness: number) {
+      const along = length * t ** 1.4;
+      pos.push(
+        dx * along + dz * side,
+        rise * (2 * t - t * t) - 0.18 * t ** 4 + y,
+        dz * along - dx * side,
+      );
+      colors.push(0.21 * brightness, 0.39 * brightness, 0.058 * brightness);
+      return pos.length / 3 - 1;
+    }
+    for (let i = 0; i <= 14; i++) {
+      const t = i / 14;
+      const a = point(t, -0.003, -0.03 * (1 - t), 0.7);
+      point(t, 0.003, -0.03 * (1 - t), 0.7);
+      if (i) indices.push(a - 2, a - 1, a, a, a - 1, a + 1);
+    }
+    for (let i = 0; i < 12; i++) {
+      const t = 0.22 + 0.061 * i,
+        w = 0.016 + 0.06 * Math.sin((t - 0.1) * Math.PI);
+      for (const sign of [-1, 1]) {
+        const v = sign * w,
+          light = 0.36 + 0.55 * t + 0.09 * Math.sin(i * 17 + f);
+        const a = point(t, 0, -0.03 * (1 - t), light * 0.48);
+        point(t + 0.012, v * 0.46, 0, light);
+        point(t + 0.056, v * 0.5, 0.014, light * 1.14);
+        point(t + 0.093, v * 0.45, 0.002, light * 0.77);
+        point(t + 0.134, v, 0.002, light);
+        indices.push(
+          a,
+          a + 1,
+          a + 2,
+          a,
+          a + 2,
+          a + 3,
+          a + 1,
+          a + 4,
+          a + 2,
+          a + 2,
+          a + 4,
+          a + 3,
+        );
+      }
+    }
+  }
+  const geo = new T.BufferGeometry();
+  geo.setAttribute("position", new T.Float32BufferAttribute(pos, 3));
+  geo.setAttribute("color", new T.Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+// Slender oat stems with alternating clusters of pale, nodding seed heads.
+export function oatGrass() {
+  return kit((_box, _pole, oval, beam) => {
+    for (let i = 0; i < 3; i++) {
+      const dx = Math.cos(i * 2.4) * 0.12,
+        dz = Math.sin(i * 2.4) * 0.12;
+      const point = (t: number) =>
+        new T.Vector3(dx * t * t, t * (0.51 + i * 0.068) - 0.04, dz * t * t);
+      for (let j = 0; j < 4; j++)
+        beam(0xab9845, point(j / 4), point((j + 1) / 4), 0.0025);
+      for (let j = 0; j < 8; j++) {
+        const p = point(0.79 + 0.03 * j);
+        const angle = j * 2.4 + i;
+        oval(
+          j % 2 ? 0xf3c06b : 0xd9a853,
+          p.x + 0.009 * Math.sin(angle),
+          p.y,
+          p.z + 0.009 * Math.cos(angle),
+          0.004,
+          0.022,
+          0.005,
+          0.42,
+          angle,
+        );
+      }
+    }
+  }, 0);
+}
+
 // Shared by the worker and renderer so geometry, buffers and fade distances agree.
 // Keep the streaming radius four metres beyond the fade for cell changes.
 const meadows = {
@@ -234,11 +328,11 @@ const meadows = {
     capacity: [11000, 44000, 240],
   },
   2: {
-    density: 1780,
-    near: 17,
-    fade: 33,
-    end: 55,
-    capacity: [22000, 100000, 380, 1400],
+    density: 2370,
+    near: 18,
+    fade: 38,
+    end: 65,
+    capacity: [34000, 166000, 520, 2000, 620, 2900],
   },
 } as const;
 
@@ -287,7 +381,11 @@ export function meadowCell(
     const growth =
       (1 - T.MathUtils.smoothstep(h, 108, 149)) *
       T.MathUtils.smoothstep(path, 1.58, 2.4);
-    if (rand() > (0.38 + 0.62 * tuft) * growth) continue;
+    if (
+      rand() >
+      (level === 2 ? 0.54 + 0.46 * tuft : 0.38 + 0.62 * tuft) * growth
+    )
+      continue;
     points.push([
       a,
       b,
@@ -321,6 +419,15 @@ export function meadow(
       "#include <normal_fragment_begin>",
       "#include <normal_fragment_begin>\nnormal *= faceDirection;",
     );
+    if (level === 2)
+      shader.fragmentShader = shader.fragmentShader.replace(
+        "#include <opaque_fragment>",
+        `
+      float back=max(0.,dot(normalize(vViewPosition),-directionalLights[0].direction));
+      outgoingLight+=diffuseColor.rgb*vec3(1.,.85,.38)*(.045+.4*back*back);
+      #include <opaque_fragment>
+    `,
+      );
     shader.vertexShader =
       "uniform float breeze;\n" +
       shader.vertexShader.replace(
@@ -332,7 +439,13 @@ export function meadow(
       float wind=sin(dot(root,vec2(.65,.39))+breeze*1.6)+.4*sin(root.x*3.1+breeze*2.3);
       transformed.xz+=vec2(.19,.084)*wind*tip*tip;
       float rangeToEye=distance(root,cameraPosition.xz);
-      #ifdef LUPINE
+      #if defined(FERN) || defined(OAT)
+        float edge=smoothstep(18.,26.,rangeToEye);
+        vColor.rgb*=mix(vec3(.63,.9,1.08),vec3(1.19,1.,.84),.5+.5*sin(root.x*3.+root.y));
+        #ifdef FERN
+          transformed.xz-=vec2(.13,.05)*wind*tip*tip;
+        #endif
+      #elif defined(LUPINE)
         float warmth=.5+.5*sin(dot(root,vec2(.9,1.3)));
         if(vColor.b > vColor.g) vColor.rgb *= mix(vec3(.64,.84,1.2),vec3(1.48,.76,.82),warmth);
         float edge=smoothstep(18.,24.,rangeToEye);
@@ -367,12 +480,18 @@ export function meadow(
   near.userData.patchSize = far.userData.patchSize = 10;
   const batches = [near, far, stones];
   if (level === 2) {
-    const flowers = grass.clone();
-    flowers.defines = { LUPINE: 1 };
-    flowers.onBeforeCompile = grass.onBeforeCompile;
-    const patch = group(lupine(), flowers, meadows[2].capacity[3]);
-    patch.userData.patchSize = 10;
-    batches.push(patch);
+    for (const [define, geometry, count] of [
+      ["LUPINE", lupine(), meadows[2].capacity[3]],
+      ["FERN", fern(), meadows[2].capacity[4]],
+      ["OAT", oatGrass(), meadows[2].capacity[5]],
+    ] as const) {
+      const flowers = grass.clone();
+      flowers.defines = { [define]: 1 };
+      flowers.onBeforeCompile = grass.onBeforeCompile;
+      const patch = group(geometry, flowers, count);
+      patch.userData.patchSize = 10;
+      batches.push(patch);
+    }
   }
   const update = streamCover(batches, level, jobs, refresh);
   return (eye: T.Vector3Like, time: number) => {
@@ -498,21 +617,29 @@ export function meadowMatrices(x: number, z: number, level: 0 | 1 | 2) {
     pose.updateMatrix();
     pose.matrix.toArray(batches[i], counts[i]);
     counts[i] += 16;
+    if (level !== 2 || stone || d >= 30 ** 2 || h >= 120) continue;
+    // Use the seeded angle to pick a plant without disturbing the grass seed.
+    const moisture =
+      Math.sin(a * 0.84 + b * 0.44) + Math.cos(b * 0.92 - a * 0.31);
+    let plant;
     if (
-      level === 2 &&
-      !stone &&
-      d < 28 ** 2 &&
-      h < 120 &&
       angle < 1.1 &&
-      Math.sin(a * 1.42 + b * 0.31) + Math.cos(b * 1.6 - a * 0.28) > 1.45 &&
-      counts[3] < batches[3].length
+      Math.sin(a * 1.42 + b * 0.31) + Math.cos(b * 1.6 - a * 0.28) > 1.45
     ) {
-      pose.rotation.y = a * 2.4 + b * 1.6;
+      plant = 3;
       pose.scale.setScalar(0.52 + size * 0.62);
-      pose.updateMatrix();
-      pose.matrix.toArray(batches[3], counts[3]);
-      counts[3] += 16;
-    }
+    } else if (angle > 6.04 && moisture > 1.17) {
+      plant = 4;
+      pose.scale.setScalar(0.47 + size * 0.61);
+    } else if (angle > 3.1 && angle < 3.96 && moisture < -0.81) {
+      plant = 5;
+      pose.scale.setScalar(0.5 + size * 0.53);
+    } else continue;
+    if (counts[plant] === batches[plant].length) continue;
+    pose.rotation.y = a * 2.4 + b * 1.6;
+    pose.updateMatrix();
+    pose.matrix.toArray(batches[plant], counts[plant]);
+    counts[plant] += 16;
   }
   return batches.map((a, i) => a.subarray(0, counts[i]));
 }

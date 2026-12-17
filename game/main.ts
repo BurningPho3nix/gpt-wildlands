@@ -34,6 +34,7 @@ import { V } from "./models.ts";
 import { valley } from "./valley.ts";
 import { surfaces } from "./surfaces.ts";
 import { prepareOffline } from "./pwa.ts";
+import { alpineOptics } from "./optics.ts";
 import { touchControls } from "./touch.ts";
 
 type View = Awaited<ReturnType<typeof buildView>>;
@@ -53,7 +54,11 @@ async function buildView(name: Preset, canvas: HTMLCanvasElement) {
   const scene = new T.Scene();
   const quality = profiles[name];
   const [materials, kit, avatar, prepared] = await Promise.all([
-    surfaces(scene, quality, quality.ultra ? jobs("clouds") : undefined),
+    surfaces(
+      scene,
+      quality,
+      quality.ultra ? Promise.all([jobs("clouds"), jobs("ridges")]) : undefined,
+    ),
     loadKit(quality.detail),
     hiker(scene, quality),
     prepareScenery(jobs, scenery, quality.detail),
@@ -80,18 +85,24 @@ async function buildView(name: Preset, canvas: HTMLCanvasElement) {
   // so even changes to antialiasing can be applied without navigation.
   const renderer = new T.WebGLRenderer({
     canvas,
-    antialias: quality.aa,
+    antialias: quality.aa && !quality.ultra,
     powerPreference: "high-performance",
   });
   renderer.shadowMap.enabled = !!quality.shadows;
   renderer.shadowMap.type = quality.low ? T.BasicShadowMap : T.PCFShadowMap;
   renderer.outputColorSpace = T.SRGBColorSpace;
   const display = resolution(renderer, name);
+  const optics = textures.light && alpineOptics(renderer, textures.light.sun);
   return {
     scene,
     canvas,
     renderer,
     display,
+    optics,
+    render() {
+      if (optics) optics.render(scene, camera);
+      else renderer.render(scene, camera);
+    },
     quality,
     textures,
     cargo,
@@ -100,6 +111,7 @@ async function buildView(name: Preset, canvas: HTMLCanvasElement) {
   };
 }
 function release(view: View) {
+  view.optics?.dispose();
   view.renderer.dispose();
   view.renderer.forceContextLoss();
 }
@@ -420,7 +432,7 @@ async function changeGraphics(name: Preset) {
     next.avatar.gait = view.avatar.gait;
     paintBodies(next, time);
     animals.reskin(next.scene, next.textures.kit);
-    next.renderer.render(next.scene, camera);
+    next.render();
     if (next.renderer.getContext().isContextLost())
       throw Error("Graphics context unavailable");
   } catch (error) {
@@ -493,7 +505,7 @@ function nearestSite(pos: XZ) {
   return closest;
 }
 function frame(now: number) {
-  const { display, animate, scene, renderer } = view;
+  const { display, animate } = view;
   const elapsed = Math.max(0, Math.min(0.1, (now - last) / 1000));
   last = now;
   if (running) {
@@ -572,7 +584,7 @@ function frame(now: number) {
     dirty = true;
   }
   if (dirty) {
-    renderer.render(scene, camera);
+    view.render();
     dirty = false;
   }
   requestAnimationFrame(frame);
