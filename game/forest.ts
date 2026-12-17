@@ -124,6 +124,7 @@ export function spruceCrown(
   levels: number,
   random: () => number,
   near: boolean,
+  ultra = false,
 ) {
   const boughs: T.BufferGeometry[] = [];
   for (let i = 0; i < levels * 6; i++) {
@@ -133,7 +134,7 @@ export function spruceCrown(
     const angle = i * 2.4 + random() * 0.65;
     const rise = t * 0.67 - 0.32 + random() * 0.26;
     const tilt = (random() - 0.5) * 0.81;
-    function spray(drop: boolean) {
+    function spray(drop: boolean, reverse = false) {
       const strip = new T.PlaneGeometry(
         1,
         1,
@@ -142,11 +143,11 @@ export function spruceCrown(
       );
       const p = strip.attributes.position,
         colors = [];
-      const side = i % 2 ? 1 : -1;
+      const side = (i % 2 ? 1 : -1) * (reverse ? -1 : 1);
       const tint = 0.83 + random() * 0.34;
       for (let j = 0; j < p.count; j++) {
         const f = p.getX(j) + 0.5;
-        const u = drop ? 0.23 + f * 0.57 : f;
+        const u = drop ? (reverse ? 0.13 : 0.23) + f * 0.57 : f;
         const v = p.getY(j) * (drop ? 0.43 : 0.69);
         const fold = v * v * (0.75 + 0.46 * u);
         const arc = rise * u - 0.115 * Math.sin(u * Math.PI);
@@ -165,6 +166,7 @@ export function spruceCrown(
     }
     spray(false);
     if (near && i % 3 !== 0 && t < 0.92) spray(true);
+    if (ultra && near && t < 0.84) spray(true, true);
   }
   return mergeGeometries(boughs);
 }
@@ -218,6 +220,7 @@ export function forest(
   pixels: Uint8ClampedArray<ArrayBuffer>,
 ) {
   const needles = branchTexture(pixels);
+  const ultra = !!quality.ultra;
   // Share the painted images, but keep texture settings local to each renderer.
   const detailed = !quality.low;
   const distant = distantTexture(detailed, needles).clone();
@@ -228,7 +231,9 @@ export function forest(
     shadow: boolean,
     tier: number,
   ) {
-    const m = new T.InstancedMesh(geo, mat, 2048);
+    // A 762 m outer radius can touch 17 × 17 cells of up to 36 trees.
+    const capacity = ultra && !shadow ? 12288 : 2048;
+    const m = new T.InstancedMesh(geo, mat, capacity);
     m.castShadow = m.receiveShadow = shadow;
     m.frustumCulled = false;
     m.renderOrder = tier;
@@ -247,17 +252,40 @@ export function forest(
       uv.setX(i, 0.5 + (uv.getX(i) - 0.5) * width);
     }
     const geo = mergeGeometries([plane, plane.clone().rotateY(Math.PI / 2)]);
-    batch(
-      geo,
-      compactMaterial({ map: distant, cutout: true, unlit: true }),
-      false,
-      4,
-    );
+    if (ultra) {
+      // Atmospheric perspective and a darker skirt keep far stands grounded.
+      const colors = [];
+      const vertices = geo.attributes.position;
+      for (let i = 0; i < vertices.count; i++) {
+        const light = 0.44 + (0.66 * vertices.getY(i)) / 9;
+        colors.push(light * 0.9, light, light * 1.04);
+      }
+      geo.setAttribute("color", new T.Float32BufferAttribute(colors, 3));
+      distant.colorSpace = T.SRGBColorSpace;
+      batch(
+        geo,
+        new T.MeshBasicMaterial({
+          map: distant,
+          vertexColors: true,
+          alphaTest: 0.14,
+          alphaToCoverage: true,
+          side: T.DoubleSide,
+        }),
+        false,
+        4,
+      );
+    } else
+      batch(
+        geo,
+        compactMaterial({ map: distant, cutout: true, unlit: true }),
+        false,
+        4,
+      );
   }
   {
     const tex = needles.clone();
     const compact = quality.detail === 0;
-    tex.anisotropy = [1, 2, 4][quality.detail];
+    tex.anisotropy = ultra ? 8 : [1, 2, 4][quality.detail];
     const mat = compact
       ? compactMaterial({ map: tex, cutout: true })
       : new T.MeshLambertMaterial({
@@ -267,6 +295,20 @@ export function forest(
           alphaToCoverage: !!quality.aa,
           side: T.DoubleSide,
         });
+    if (ultra) {
+      // Translucent new growth catches light through the back of a bough.
+      mat.onBeforeCompile = (shader) => {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          "#include <opaque_fragment>",
+          `
+          float back = max(0.,dot(normalize(vViewPosition),-directionalLights[0].direction));
+          outgoingLight *= vec3(.82,.76,.83);
+          outgoingLight += diffuseColor.rgb * vec3(1.,.92,.51) * (.045 + .35*back*back);
+          #include <opaque_fragment>
+        `,
+        );
+      };
+    }
     const bark = document.createElement("canvas");
     if (!detailed) {
       bark.width = 128;
@@ -298,9 +340,9 @@ export function forest(
       trunks.bumpMap = trunkMap;
       trunks.bumpScale = 0.035;
     }
-    const mid = [6, 9, 17][quality.detail];
+    const mid = ultra ? 22 : [6, 9, 17][quality.detail];
     const tiers = [quality.branches, mid].map((levels, tier) => {
-      if (detailed) return spruceCrown(levels, random, !tier);
+      if (detailed) return spruceCrown(levels, random, !tier, ultra);
       const branches = [];
       for (let i = 0; i < levels; i++)
         for (let j = 0; j < 6; j++) {
@@ -365,7 +407,7 @@ export function forest(
       tmp.rotation.y = a;
       tmp.scale.setScalar(s);
       if (detailed) {
-        const width = 0.95 + 0.17 * Math.sin(tx * 2.35 + tz);
+        const width = 0.95 + (ultra ? 0.29 : 0.17) * Math.sin(tx * 2.35 + tz);
         tmp.scale.x = tmp.scale.z = width * s;
       }
       tmp.updateMatrix();

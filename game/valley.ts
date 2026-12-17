@@ -37,6 +37,7 @@ export function valley(
     ? null
     : (...shape) => state.shapes!.push(shape);
   const detailed = quality.detail === 2;
+  const ultra = !!quality.ultra;
   const compact = quality.detail === 0;
   let seed = 942;
   const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
@@ -54,23 +55,34 @@ export function valley(
     fixed?.("trimesh", [p.array, g.index?.array], [x, y, z], rock);
     return m;
   }
-  const sun = add(new T.DirectionalLight(0xffedce, 3.2), 32, 48, 20);
+  const offset =
+    textures.light?.sun.clone().multiplyScalar(118) ?? V(32, 48, 20);
+  const sun = add(
+    ultra
+      ? new T.DirectionalLight(0xffe1ae, 5.2)
+      : new T.DirectionalLight(0xffedce, 3.2),
+  );
+  sun.position.copy(offset);
   scene.add(sun.target);
   sun.castShadow = !!quality.shadows;
-  const extent = detailed ? 46 : 36;
+  const extent = ultra ? 64 : detailed ? 46 : 36;
   Object.assign(sun.shadow.camera, {
     left: -extent,
     right: extent,
     top: extent,
     bottom: -extent,
-    far: 140,
+    far: ultra ? 260 : 140,
   });
   sun.shadow.camera.updateProjectionMatrix();
   sun.shadow.mapSize.set(quality.shadows, quality.shadows);
   sun.shadow.radius = detailed ? 2 : 1.4;
   sun.shadow.normalBias = detailed ? 0.023 : 0.035;
   sun.shadow.bias = -0.00015;
-  scene.add(new T.HemisphereLight(0xfffaff, 0x9392ba, 1.14));
+  scene.add(
+    ultra
+      ? new T.HemisphereLight(0xcbe4ff, 0x988875, 1.32)
+      : new T.HemisphereLight(0xfffaff, 0x9392ba, 1.14),
+  );
   scene.fog = new T.FogExp2(0xb6c8d6, 0.00115);
 
   const updateMountains = highlands(
@@ -263,8 +275,8 @@ export function valley(
     fixed?.("ball", [0.79 * s], [x, y, z]);
   }
   if (!compact) {
-    outcrops(campDetails, rocks, textures.granite, detailed ? 4 : 2);
-    outcrops(campDetails, campRocks, textures.granite, detailed ? 8 : 5);
+    outcrops(campDetails, rocks, textures.granite, ultra ? 6 : 4);
+    outcrops(campDetails, campRocks, textures.granite, ultra ? 12 : 8);
   }
   const grass: Placement[] = [],
     flowers: Placement[] = [],
@@ -326,7 +338,7 @@ export function valley(
         jobs,
         refresh,
       )
-    : meadow(scene, textures.granite, jobs, detailed ? 2 : 1, refresh);
+    : meadow(scene, textures.granite, jobs, ultra ? 2 : 1, refresh);
   instances(
     kit((_box, p, _oval, _beam, add) => {
       if (!compact) {
@@ -436,8 +448,9 @@ export function valley(
       skip = 0;
     mirror.onBeforeRender = function (renderer, scene, camera, ...rest) {
       const now = performance.now();
-      if (skip-- > 0 || now - last < (quality.low ? 50 : 33)) return;
-      skip = quality.detail === 1 ? 2 : 1;
+      if (skip-- > 0 || now - last < (quality.low ? 50 : ultra ? 16 : 33))
+        return;
+      skip = ultra ? 0 : 1;
       const reflection = mirror.getReflectionCamera(camera);
       reflection.layers.set(0);
       reflection.layers.enable(2);
@@ -459,7 +472,6 @@ export function valley(
   mirror.rotation.y = Math.PI;
   add(mesh(kit((b) => b(0x1d343a, 0, 2, 9.12, 7.3, 4, 0.2))));
   fixed?.("cuboid", [3.65, 2, 0.15], [0, 2, 9.12]);
-  const offset = V(32, 48, 20);
   let shadowTime = -1,
     shadowFrame = 0;
   sun.shadow.autoUpdate = false;
@@ -486,11 +498,12 @@ export function valley(
       eye.x ** 2 + eye.z ** 2 < (quality.low ? 265 : 510) ** 2;
     reflectedTerrain.visible = terrain.visible =
       Math.max(Math.abs(eye.x), Math.abs(eye.z)) <
-      (quality.detail === 2 ? 2100 : 1550);
+      (ultra ? 2550 : detailed ? 2100 : 1550);
     updateMountains(eye);
 
     if (cull) centre.copy(eye);
     else updateLand(eye);
+    textures.light?.update(eye, t, outer);
     updateForest(eye);
     updateCover(eye, t);
     mirror.visible = eye.distanceTo
@@ -501,8 +514,7 @@ export function valley(
     if (
       !quality.low &&
       (shadowTime < 0 ||
-        (++shadowFrame % (quality.detail === 2 ? 2 : 3) === 0 &&
-          t - shadowTime >= 1 / 60) ||
+        (++shadowFrame % (ultra ? 1 : 2) === 0 && t - shadowTime >= 1 / 60) ||
         sun.target.position.distanceToSquared(eye) > 4)
     ) {
       shadowTime = t;

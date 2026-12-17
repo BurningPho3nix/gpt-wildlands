@@ -12,6 +12,7 @@ export interface Quality {
   treeRange: [number, number, number];
   aa: boolean;
   low?: boolean;
+  ultra?: boolean;
   detail: 0 | 1 | 2;
 }
 export type Preset = "potato" | "normal" | "get wrecked";
@@ -29,17 +30,6 @@ export const profiles: Record<Preset, Quality> = {
     detail: 0,
   },
   normal: {
-    piMultiplier: 10,
-    pixels: 1920 * 1080,
-    shadows: 2048,
-    mirror: 1280,
-    campScatter: 12500,
-    branches: 18,
-    treeRange: [26, 54, 220],
-    aa: true,
-    detail: 1,
-  },
-  "get wrecked": {
     piMultiplier: 50,
     pixels: 2560 * 1440,
     shadows: 4096,
@@ -49,6 +39,18 @@ export const profiles: Record<Preset, Quality> = {
     treeRange: [42, 94, 350],
     aa: true,
     detail: 2,
+  },
+  "get wrecked": {
+    piMultiplier: 200,
+    pixels: 3840 * 2160,
+    shadows: 6144,
+    mirror: 3072,
+    campScatter: 39000,
+    branches: 39,
+    treeRange: [55, 152, 720],
+    aa: true,
+    detail: 2,
+    ultra: true,
   },
 };
 export const isPreset = (name: unknown): name is Preset =>

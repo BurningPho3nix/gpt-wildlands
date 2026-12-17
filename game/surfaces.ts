@@ -1,3 +1,4 @@
+import { alpineLight, skyMaterial, shadeMountains } from "./alpine.ts";
 import type { Quality } from "./quality.ts";
 import type { Kit } from "./kit.ts";
 import { compactMaterial } from "./compact.ts";
@@ -14,23 +15,37 @@ import grain from "../assets/brown_planks_03_nor_gl.jpg";
 
 export type Textures = Awaited<ReturnType<typeof surfaces>> & { kit: Kit };
 
-export async function surfaces(scene: T.Scene, quality: Quality) {
+export async function surfaces(
+  scene: T.Scene,
+  quality: Quality,
+  clouds?: Promise<Uint8Array>,
+) {
   const loader = new T.TextureLoader();
-  const [sky, leaf, dirt, normal, map, normalMap, graniteMap, graniteNormal] =
-    await Promise.all([
-      loader.loadAsync(
-        quality.low
-          ? new URL("../assets/alpine-small.jpg", import.meta.url).href
-          : alps,
-      ),
-      loader.loadAsync(grass),
-      loader.loadAsync(earth),
-      quality.low ? null : loader.loadAsync(bumps),
-      loader.loadAsync(timber),
-      quality.low ? null : loader.loadAsync(grain),
-      loader.loadAsync(quality.low ? rockSmall : rock),
-      quality.low ? null : loader.loadAsync(rockNormals),
-    ]);
+  const [
+    sky,
+    leaf,
+    dirt,
+    normal,
+    map,
+    normalMap,
+    graniteMap,
+    graniteNormal,
+    field,
+  ] = await Promise.all([
+    loader.loadAsync(
+      quality.low
+        ? new URL("../assets/alpine-small.jpg", import.meta.url).href
+        : alps,
+    ),
+    loader.loadAsync(grass),
+    loader.loadAsync(earth),
+    quality.low ? null : loader.loadAsync(bumps),
+    loader.loadAsync(timber),
+    quality.low ? null : loader.loadAsync(grain),
+    loader.loadAsync(quality.low ? rockSmall : rock),
+    quality.low ? null : loader.loadAsync(rockNormals),
+    clouds,
+  ]);
   for (const t of [sky, leaf, dirt, map, graniteMap])
     t.colorSpace = T.SRGBColorSpace;
   for (const t of [
@@ -50,14 +65,17 @@ export async function surfaces(scene: T.Scene, quality: Quality) {
   // Keep the full panorama for the sky, but prefilter a small copy for rough surfaces.
   // The panorama follows the eye. Fade the photographed ground into distant haze.
   sky.colorSpace = T.NoColorSpace;
+  const light = field && alpineLight(field);
   const dome = new T.Mesh(
     new T.SphereGeometry(3550, 48, 30).scale(-1, 1, 1),
-    new T.ShaderMaterial({
-      depthWrite: false,
-      uniforms: { sky: { value: sky } },
-      // Sky UVs and the unbounded haze coordinate are affine in UV at
-      // any one elevation. Interpolate them, then ease the fade per pixel.
-      vertexShader: `
+    light
+      ? skyMaterial(light)
+      : new T.ShaderMaterial({
+          depthWrite: false,
+          uniforms: { sky: { value: sky } },
+          // Sky UVs and the unbounded haze coordinate are affine in UV at
+          // any one elevation. Interpolate them, then ease the fade per pixel.
+          vertexShader: `
         varying vec3 skyCoord;
         void main() {
           float summit = smoothstep(12., 130., cameraPosition.y);
@@ -66,14 +84,14 @@ export async function surfaces(scene: T.Scene, quality: Quality) {
                           (uv.y - base) / (.61 - base));
           gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
         }`,
-      fragmentShader: `
+          fragmentShader: `
         uniform sampler2D sky;
         varying vec3 skyCoord;
         void main() {
           vec3 rgb = texture2D(sky, skyCoord.xy).rgb;
           gl_FragColor = vec4(mix(vec3(.69, .78, .88), rgb, smoothstep(0., 1., skyCoord.z)), 1.);
         }`,
-    }),
+        }),
   );
   dome.rotation.y = Math.PI / 2;
   dome.renderOrder = 999;
@@ -87,7 +105,7 @@ export async function surfaces(scene: T.Scene, quality: Quality) {
     scene.environment.mapping = T.EquirectangularReflectionMapping;
     scene.environment.colorSpace = T.SRGBColorSpace;
     scene.environmentRotation.y = Math.PI / 2;
-    scene.environmentIntensity = 0.43;
+    scene.environmentIntensity = light ? 0.58 : 0.43;
   }
 
   const granite = quality.low
@@ -172,6 +190,7 @@ export async function surfaces(scene: T.Scene, quality: Quality) {
  #endif`,
         )
         .replace("#include <color_fragment>", "");
+    if (light) shadeMountains(shader, light);
   };
   const wood = new T.MeshStandardMaterial({
     map,
@@ -206,5 +225,5 @@ export async function surfaces(scene: T.Scene, quality: Quality) {
     metal = finish(0.38, 0.47, 0.002),
     rubber = finish(0.56, 0.02, 0.005),
     crate = finish(0.86, 0.06, 0.008);
-  return { granite, land, wood, dome, coat, metal, rubber, crate };
+  return { granite, land, wood, dome, coat, metal, rubber, crate, light };
 }

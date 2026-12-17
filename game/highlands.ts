@@ -240,17 +240,17 @@ function stitch(tile: Tile, mask: number) {
 
 export function terrainStream(
   scene: T.Scene,
-  quality: Pick<Quality, "detail">,
+  quality: Pick<Quality, "detail" | "ultra">,
   mat: T.Material,
   far?: T.BufferGeometry,
   jobs?: Jobs,
 ) {
   const active = new Map<string, Tile>(),
     pending = new Map<string, PendingTile>();
-  const half = [1, 3, 5][quality.detail];
+  const half = quality.ultra ? 7 : [1, 3, 5][quality.detail];
   far ??= grid(-radius, -radius, 2 * radius, farStep);
   const stride = (2 * radius) / farStep + 1;
-  const reach = quality.detail === 2 ? 1800 : 1250;
+  const reach = quality.ultra ? 2250 : quality.detail === 2 ? 1800 : 1250;
   const indices = new T.BufferAttribute(
     new Uint16Array(((reach * 2) / farStep) ** 2 * 6),
     1,
@@ -412,7 +412,7 @@ function mastGeometry(x: number, y: number, z: number) {
 export function highlands(
   scene: T.Scene,
   fixed: AddShape | null,
-  quality: Pick<Quality, "detail">,
+  quality: Pick<Quality, "detail" | "ultra">,
   mat: T.Material,
   far?: T.BufferGeometry,
   jobs?: Jobs,

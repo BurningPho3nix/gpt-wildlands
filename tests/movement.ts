@@ -21,6 +21,7 @@ import {
   type BufferGeometry,
 } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { alpineLight } from "../game/alpine.ts";
 import { carry, cast, placeCargo, targetCargo } from "../game/cargo.ts";
 import { climbable } from "../game/climbing.ts";
 import { terrainLod } from "../game/compact.ts";
@@ -66,7 +67,13 @@ import { partition, streamedCells } from "../game/spatial.ts";
 import { species, type Species } from "../game/species.ts";
 import { terrainMesh, trail } from "../game/trail.ts";
 import { decodeSave, encodeSave, installSave } from "../game/transfer.ts";
-import { boulder, meadow, meadowCell, meadowTuft } from "../game/understory.ts";
+import {
+  boulder,
+  meadow,
+  meadowCell,
+  meadowTuft,
+  lupine,
+} from "../game/understory.ts";
 import {
   cropReflection,
   instanceVisibility,
@@ -77,7 +84,7 @@ import {
 import { wildlifeView } from "../game/wildlife-view.ts";
 import { wildlifeSimulation } from "../game/wildlife.ts";
 import { sceneryPool, workerBudget } from "../game/workers.ts";
-import { type CollisionShape } from "../game/world.ts";
+import { type CollisionShape, type Placement } from "../game/world.ts";
 
 await R.init();
 function setup() {
@@ -1289,6 +1296,8 @@ test("detailed foliage and granite have complete geometry and retain the climb s
     boulder(3.1),
     meadowTuft(true),
     meadowTuft(false),
+    meadowTuft(true, true),
+    lupine(),
   ]) {
     for (const a of Object.values(g.attributes)) {
       assert.equal(a.count, g.attributes.position.count);
@@ -1321,10 +1330,25 @@ test("normal and get wrecked stream distinct meadows while potato keeps static c
     assert.ok(near.count > 0 && far.count > near.count && stones.count > 0);
     assert.ok(near.count + far.count > previous);
     previous = near.count + far.count;
+    const flowers = scene.children[3];
+    if (level === 2) {
+      assert.ok(
+        flowers instanceof InstancedMesh &&
+          flowers.count > 0 &&
+          flowers.count < flowers.instanceMatrix.count,
+      );
+      for (let i = 0; i < flowers.count; i++) {
+        const point = V().setFromMatrixPosition(
+          new Matrix4().fromArray(flowers.instanceMatrix.array, 16 * i),
+        );
+        assert.ok(Math.abs(point.x - trail(point.z)) >= 1.6);
+      }
+    } else assert.equal(flowers, undefined);
     for (const mesh of [near, far, stones])
       assert.ok(mesh.count < mesh.instanceMatrix.count);
     await update(V(40, 290, -660), 1);
     assert.equal(near.count + far.count, 0);
+    if (flowers instanceof InstancedMesh) assert.equal(flowers.count, 0);
   }
 });
 
@@ -1441,7 +1465,7 @@ test("late grass jobs cannot overwrite the latest destination", async () => {
     scene,
     new MeshStandardMaterial(),
     () => new Promise((resolve) => requests.push(resolve)),
-    2,
+    1,
   );
   const old = update(V(0, 0, 0), 0);
   const current = update(V(150, 0, -30), 1);
@@ -1731,16 +1755,47 @@ test("terrain detail changes leave no open seams between cached patches", () => 
   }
 });
 
+test("cloud lighting and canopy shade stay anchored when the camera moves", async () => {
+  const local = sceneryPool(0);
+  const clouds = await local("clouds");
+  assert.equal(clouds.length, 1024 * 1024);
+  assert.ok(clouds.some((c) => c < 80) && clouds.some((c) => c > 175));
+  const trees = streamedCells<Placement>([[1, 2, 1.3, 1]], 100, () => []);
+  const light = alpineLight(clouds);
+  const canopy = light.uniforms.canopy.value;
+  light.update({ x: 0, z: 0 }, 1, trees);
+  const data = canopy.image.data;
+  assert.ok(data);
+  const centre = canopy.image.width / 2;
+  const texel = (centre + 2) * canopy.image.width + centre + 1;
+  const shade = data[texel];
+  assert.ok(shade > 0);
+  const version = canopy.version;
+  light.update({ x: 5, z: 0 }, 2, trees);
+  assert.equal(canopy.version, version);
+  assert.equal(light.uniforms.clock.value, 2);
+  light.update({ x: 64, z: 0 }, 3, trees);
+  assert.equal(data[texel - 64], shade);
+  assert.equal(data[texel], 0);
+});
+
 test("graphics budgets preserve resolution targets and scale with the Pi reference", () => {
   const tiers = [profiles.potato, profiles.normal, profiles["get wrecked"]];
   assert.deepEqual(
     tiers.map((q) => 60 / q.piMultiplier),
-    [60, 6, 1.2],
+    [60, 1.2, 0.3],
   );
   assert.deepEqual(
     tiers.map((q) => q.pixels),
-    [1280 * 720, 1920 * 1080, 2560 * 1440],
+    [1280 * 720, 2560 * 1440, 3840 * 2160],
   );
+  assert.deepEqual(profiles.normal.treeRange, [42, 94, 350]);
+  assert.equal(profiles.normal.detail, 2);
+  assert.equal(profiles.normal.shadows, 4096);
+  assert.equal(profiles.normal.mirror, 2048);
+  assert.equal(profiles.normal.branches, 31);
+  assert.equal(profiles.normal.campScatter, 28000);
+  assert.ok(!profiles.normal.ultra && profiles["get wrecked"].ultra);
   for (const key of ["shadows", "mirror", "branches"] as const) {
     assert.ok(tiers[0][key] < tiers[1][key] && tiers[1][key] < tiers[2][key]);
   }

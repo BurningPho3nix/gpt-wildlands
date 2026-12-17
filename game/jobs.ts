@@ -1,3 +1,4 @@
+import { cloudField } from "./alpine.ts";
 import { paintNeedles } from "./forest.ts";
 import { pack } from "./geometry.ts";
 import { terrainMesh } from "./trail.ts";
@@ -6,6 +7,7 @@ import { horizonStrip, mountainMesh } from "./highlands.ts";
 import { meadowMatrices } from "./understory.ts";
 
 type Generators = {
+  clouds: typeof cloudField;
   horizon: typeof horizonStrip;
   tile: typeof mountainMesh;
   needles: typeof paintNeedles;
@@ -22,6 +24,8 @@ export type Result<K extends Task[0]> = K extends "tile" | "land"
 export type Jobs = <T extends Task>(...task: T) => Promise<Result<T[0]>>;
 export function generate(task: Task): Result<Task[0]> {
   switch (task[0]) {
+    case "clouds":
+      return cloudField();
     case "horizon":
       return horizonStrip(task[1], task[2]);
     case "tile":

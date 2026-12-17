@@ -98,7 +98,7 @@ try {
     await changePreset("potato");
     // A corrupt model must leave the active renderer and saved preset intact.
     await p.route(
-      "**/hiker1*.glb",
+      "**/hiker2*.glb",
       (route) => route.fulfill({ body: "invalid model" }),
       { times: 1 },
     );

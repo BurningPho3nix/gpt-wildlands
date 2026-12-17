@@ -103,8 +103,8 @@ Open **Graphics** from the start or pause menu. Choose a preset, wait for the pr
 | Preset | Target hardware | Maximum rendered pixels at 16:9 | Rendering |
 | --- | --- | --- | --- |
 | potato | Raspberry Pi 5 | 1280 × 720 | Fixed pixel budget, simplified lighting, nearby foliage, terrain LOD |
-| normal | AMD laptop (10× Pi 5) | 1920 × 1080 | MSAA, filtered 2048² shadows, 1280 × 720 mirror, animated grass to 23 m, trees to 220 m around camp |
-| get wrecked | Gaming PC (50× Pi 5) | 2560 × 1440 | MSAA, filtered 4096² shadows, 2048 × 1152 mirror, dense grass to 42 m, trees to 350 m around camp |
+| normal | 50× Pi 5 | 2560 × 1440 | MSAA, filtered 4096² shadows, 2048 × 1152 mirror, dense grass to 42 m, trees to 350 m around camp |
+| get wrecked | 200× Pi 5 | 3840 × 2160 | MSAA, filtered shadows up to 6144², 3072 × 1728 mirror, wildflower patches, grass to 55 m, trees to 720 m around camp |
 
 The two adaptive modes can reduce each dimension to 80% of its starting size. Menus and text render at browser resolution. Actual performance depends on the GPU, driver, browser and scene.
 
@@ -135,7 +135,7 @@ Serve the contents of `dist/` over HTTP. Browser tests capture screenshots there
 
 ### Performance checks
 
-Run `npm run benchmark` for a 720p walk on Linux with X11 or Xwayland. The harness disables frame limiting and vsync in Playwright Chromium, counts completed WebGL fences, reports the actual render size each second and captures each scene after sampling. It lists active workers and reports main-thread CPU time per completed frame. Throughput can differ from displayed frame rates.
+Run `npm run benchmark` for a 720p walk on Linux with X11 or Xwayland. The harness disables frame limiting and vsync in Playwright Chromium, counts completed WebGL fences, reports the actual render size each second and captures each scene after sampling. It lists active workers and reports main-thread CPU time per completed frame. The camp walk samples potato for 8 seconds, normal for 10 seconds and get wrecked for 40 seconds to capture more completed frames on slower devices. Throughput can differ from displayed frame rates.
 
 After building, use these options with any preset.
 
@@ -143,16 +143,16 @@ After building, use these options with any preset.
 | --- | --- |
 | `SINGLE_THREAD=1 node tests/benchmark.ts potato` | Runs the game without workers by reporting one logical CPU. Browser and GPU scheduling stay unchanged. |
 | `GPU_STATS=1 node tests/benchmark.ts normal` | Counts draw calls and triangles per submitted frame. Also reports GPU milliseconds if WebGL timer queries are available. Profiling adds overhead, so compare runs using the same options. |
-| `ROUTES=1 node tests/benchmark.ts normal` | Adds third-person, climbing, summit and mirror routes at a 1920 × 1080 viewport. |
-| `ROUTES=1 OUTER=1 node tests/benchmark.ts "get wrecked"` | Includes Juniper hill, Granite crown and Fir shoulder at a 2560 × 1440 viewport. |
+| `ROUTES=1 node tests/benchmark.ts normal` | Adds third-person, climbing, summit and mirror routes at a 2560 × 1440 viewport. |
+| `ROUTES=1 OUTER=1 node tests/benchmark.ts "get wrecked"` | Includes Juniper hill, Granite crown and Fir shoulder at a 3840 × 2160 viewport. |
 
-The benchmark prints the Pi 5 reference rate for the selected preset. The 60 FPS target corresponds to 6 FPS on the Pi for normal (10×) and 1.2 FPS for get wrecked (50×), assuming linear scaling. These are planning estimates. Actual frame rates need testing on the target hardware.
+The benchmark prints the Pi 5 reference rate for the selected preset. The 60 FPS target corresponds to 1.2 FPS on the Pi for normal (50×) and 0.3 FPS for get wrecked (200×), assuming linear scaling. These are planning estimates. Actual frame rates need testing on the target hardware.
 
 For a full-resolution comparison, run `npm run build -- --mode benchmark` before the commands above. This disables adaptive resolution in that build. Check the reported pixel sizes and run `npm run build` again to restore normal adaptive scaling before deploying.
 
 On potato, the renderer submits small scenery batches directly and updates the terrain mesh when the hiker crosses a detail boundary. On normal and get wrecked, it tests 30 m terrain patches and packs visible trees, rocks and ground cover into instance buffers. The main view includes an extra 1.5 m around its edges so small steps can reuse the same lists. Turning, zooming and resizing refresh the view. The mirror and sun use separate lists so an offscreen tree can still cast a shadow or appear in the mirror. These optimizations leave collision geometry and scenery density unchanged.
 
-Each 30 m camp terrain patch caches its triangles for grass and mixed surfaces. A change in the hiker’s position rebuilds only patches whose detail or edge stitching changes. The main view and mirror share those triangles and keep separate lists of visible patches. The mirror camera narrows its view to the glass while keeping the same pixel density. The mirror refreshes at up to 20 Hz on potato and 30 Hz on the other presets.
+Each 30 m camp terrain patch caches its triangles for grass and mixed surfaces. A change in the hiker’s position rebuilds only patches whose detail or edge stitching changes. The main view and mirror share those triangles and keep separate lists of visible patches. The mirror camera narrows its view to the glass while keeping the same pixel density. The mirror refreshes at up to 20 Hz on potato, 30 Hz on normal and roughly 60 Hz on get wrecked.
 
 On potato, skeletal animation uses vertex uniforms. All presets use the same gameplay collision geometry.
 
@@ -176,7 +176,7 @@ The game scatters residents across the region using elevation and tree cover. Ne
 
 The walking rigs plant each foot in world space and adapt to the slope. Hares use a separate bounding gait with animated ears, paws and haunches. Animals beyond 32 metres use lighter meshes and less frequent poses. Run `node tests/portraits.ts` after building to capture all six species at each detail level. Set `WALK=1` to capture a side view at 30 frames per second, then run `ffmpeg -framerate 30 -i dist/walk%d.jpg -pix_fmt yuv420p dist/walk.mp4` to review the animals in motion.
 
-The procedural conifers use a shared needle texture for layered branches and distant silhouettes. On **normal** and **get wrecked**, the trees have flared trunks, furrowed bark and drooping sprays with varied needle colours. Grass grows in seeded patches along the trail and across the foothills, thinning above the tree line. Nearby blades curve in the breeze. The boulders use fractured shapes, granite normal maps, patches of moss and loose chips. Rock and snow cover vary with elevation and slope. **Get wrecked** adds normal-mapped rock faces on the mountains, finer branches, a wider shadow area and sharper reflections. Climbing surfaces and collisions stay the same across presets.
+The procedural conifers use a shared needle texture for layered branches and distant silhouettes. On **normal** and **get wrecked**, the trees have flared trunks, furrowed bark and drooping sprays with varied needle colours. Grass grows in seeded patches along the trail and across the foothills, thinning above the tree line. Nearby blades curve in the breeze. The boulders use fractured shapes, granite normal maps, patches of moss and loose chips. Rock and snow cover vary with elevation and slope. Both presets use detailed mountain rock, wildlife and hiker models. **Get wrecked** adds moving clouds that shade the slopes below, valley mist, distant tree shadows, extra layers of hanging branches and patches of lupines. The renderer samples detailed mountain tiles out to 1.75 km along each axis and distant ridges out to 2.25 km around the streaming centre. Climbing surfaces and collisions stay the same across presets.
 
 ## Asset credits
 

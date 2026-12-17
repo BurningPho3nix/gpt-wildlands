@@ -53,7 +53,7 @@ async function buildView(name: Preset, canvas: HTMLCanvasElement) {
   const scene = new T.Scene();
   const quality = profiles[name];
   const [materials, kit, avatar, prepared] = await Promise.all([
-    surfaces(scene, quality),
+    surfaces(scene, quality, quality.ultra ? jobs("clouds") : undefined),
     loadKit(quality.detail),
     hiker(scene, quality),
     prepareScenery(jobs, scenery, quality.detail),

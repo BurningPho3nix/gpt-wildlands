@@ -171,7 +171,14 @@ try {
         await page.evaluate(() => window.gpuStats!.stop()),
       );
     const fps = ((frames - start) * 1000) / (last - t0);
-    console.log(name, "GPU completed FPS", fps.toFixed(2), samples);
+    console.log(
+      name,
+      "GPU completed FPS",
+      fps.toFixed(2),
+      "frames",
+      frames - start,
+      samples,
+    );
     // Read a fresh frame after sampling. A page screenshot can block while
     // Chromium is presenting an uncapped WebGL animation.
     const picture = await page.evaluate(
@@ -180,7 +187,9 @@ try {
     writeFileSync("dist/" + name + ".png", Buffer.from(picture, "base64"));
     if (errors.length) throw Error(errors.join("\n"));
   }
-  await measure("bench", 8, true);
+  // At the 200× reference rate eight seconds may include only two frames.
+  // Allow at least a dozen completed frames at that rate on the Pi.
+  await measure("bench", Math.max(8, 2 * Math.ceil(piMultiplier / 10)), true);
   if (process.env.ROUTES) {
     await page.keyboard.press("r");
     await page.keyboard.press("v");

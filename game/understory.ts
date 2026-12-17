@@ -2,6 +2,7 @@ import type { Placement } from "./world.ts";
 import type { Model } from "./kit.ts";
 import { mainLayer } from "./visibility.ts";
 import * as T from "three";
+import { kit } from "./models.ts";
 import { elevation } from "./highlands.ts";
 import { streamedCells } from "./spatial.ts";
 import { trail } from "./trail.ts";
@@ -130,12 +131,12 @@ export function outcrops(
 
 // Split close blades into base, knee and tip. The cheaper outer ring shares
 // the same roots, so the meadow stays in place as the player walks through it.
-export function meadowTuft(near: boolean) {
+export function meadowTuft(near: boolean, ultra = false) {
   const pos = [],
     colors = [],
     normals = [],
     indices = [];
-  for (let i = 0; i < (near ? 12 : 7); i++) {
+  for (let i = 0; i < (near ? (ultra ? 15 : 12) : 7); i++) {
     const a = i * 2.4,
       dx = Math.sin(a),
       dz = Math.cos(a);
@@ -144,14 +145,15 @@ export function meadowTuft(near: boolean) {
     const width = near ? 0.009 : 0.016;
     const start = pos.length / 3;
     const straw = i % 5 === 1;
-    const rows = near ? [0, 0.56, 1] : [0, 1];
+    const rows = near ? (ultra ? [0, 0.35, 0.73, 1] : [0, 0.56, 1]) : [0, 1];
     for (const t of rows) {
       const offset = spread * (0.91 + t * t * 1.14);
+      const halfWidth = ultra ? width * (1.12 - 0.76 * t * t) : width;
       for (const side of t === 1 ? [0] : [-1, 1]) {
         pos.push(
-          dx * offset + side * dz * width,
+          dx * offset + side * dz * halfWidth,
           0.01 + t * height - (t === 0 ? 0.092 : 0),
-          dz * offset - side * dx * width,
+          dz * offset - side * dx * halfWidth,
         );
         normals.push(dx * 0.48, 0.875, dz * 0.48);
         const value = 0.135 + 0.865 * t;
@@ -162,19 +164,12 @@ export function meadowTuft(near: boolean) {
         );
       }
     }
-    if (near)
-      indices.push(
-        start,
-        start + 1,
-        start + 2,
-        start + 2,
-        start + 1,
-        start + 3,
-        start + 2,
-        start + 3,
-        start + 4,
-      );
-    else indices.push(start, start + 1, start + 2);
+    let base = start;
+    for (let j = 2; j < rows.length; j++) {
+      indices.push(base, base + 1, base + 2, base + 2, base + 1, base + 3);
+      base += 2;
+    }
+    indices.push(base, base + 1, base + 2);
   }
   const geo = new T.BufferGeometry();
   for (const [key, values] of [
@@ -187,16 +182,63 @@ export function meadowTuft(near: boolean) {
   return geo;
 }
 
+// A whorl of leaves and a tapered raceme. Reuse one mesh across lowland
+// patches, varying petal pigment and wind phase by the root position.
+export function lupine() {
+  return kit((_box, pole, oval, _beam, add) => {
+    pole(0x557034, 0, 0.24, 0, 0.006, 0.56, 0.003, 4);
+    for (let i = 0; i < 9; i++) {
+      const leaf = new T.CircleGeometry(1, 6)
+        .scale(0.074, 0.023, 1)
+        .rotateX(-Math.PI / 2)
+        .translate(0.073, 0, 0)
+        .rotateZ(0.27 + (0.5 * (i % 3)) / 2);
+      add(
+        leaf,
+        i % 2 ? 0x578044 : 0x829c47,
+        0,
+        0.078 + i * 0.016,
+        0,
+        0,
+        i * 2.4,
+      );
+    }
+    for (let i = 0; i < 17; i++) {
+      const t = i / 17,
+        r = 0.024 * (1 - 0.64 * t),
+        a = i * 2.4;
+      oval(
+        i < 7 ? 0x754ec7 : i < 13 ? 0xa38aee : 0xe1cdfd,
+        r * Math.sin(a),
+        0.31 + 0.22 * t,
+        r * Math.cos(a),
+        r * 0.78,
+        0.023,
+        r,
+        0,
+        a,
+        0,
+      );
+    }
+  }, 0);
+}
+
 // Shared by the worker and renderer so geometry, buffers and fade distances agree.
 // Keep the streaming radius four metres beyond the fade for cell changes.
 const meadows = {
-  1: { density: 440, near: 8, fade: 15, end: 23, capacity: [1800, 7200, 96] },
-  2: {
+  1: {
     density: 1200,
     near: 14,
     fade: 27,
     end: 42,
     capacity: [11000, 44000, 240],
+  },
+  2: {
+    density: 1780,
+    near: 17,
+    fade: 33,
+    end: 55,
+    capacity: [22000, 100000, 380, 1400],
   },
 } as const;
 
@@ -270,6 +312,7 @@ export function meadow(
     vertexColors: true,
     side: T.DoubleSide,
   });
+  if (level === 2) grass.defines = { ALPINE_GRASS: 1 };
   const breeze = { value: 0 };
   grass.onBeforeCompile = (shader) => {
     shader.uniforms.breeze = breeze;
@@ -288,7 +331,19 @@ export function meadow(
       float tip=max(position.y,0.);
       float wind=sin(dot(root,vec2(.65,.39))+breeze*1.6)+.4*sin(root.x*3.1+breeze*2.3);
       transformed.xz+=vec2(.19,.084)*wind*tip*tip;
-      float edge = smoothstep(${fade}.,${end}.,distance(root,cameraPosition.xz));
+      float rangeToEye=distance(root,cameraPosition.xz);
+      #ifdef LUPINE
+        float warmth=.5+.5*sin(dot(root,vec2(.9,1.3)));
+        if(vColor.b > vColor.g) vColor.rgb *= mix(vec3(.64,.84,1.2),vec3(1.48,.76,.82),warmth);
+        float edge=smoothstep(18.,24.,rangeToEye);
+      #else
+        #ifdef ALPINE_GRASS
+          float dry=.5+.25*sin(root.x*.71+root.y*.36)+.25*sin(root.y*1.6-root.x*.84);
+          vColor.rgb*=mix(vec3(.51,.81,.94),vec3(1.23,1.03,.86),dry);
+          transformed.y*=.86+.25*dry;
+        #endif
+        float edge = smoothstep(${fade}.,${end}.,rangeToEye);
+      #endif
       transformed *= 1.-edge;
       transformed.y -= .16*edge;
     `,
@@ -306,11 +361,19 @@ export function meadow(
     scene.add(m);
     return m;
   }
-  const near = group(meadowTuft(true), grass, capacity[0]);
-  const far = group(meadowTuft(false), grass, capacity[1]);
-  const stones = group(boulder(3, level), granite, capacity[2]);
+  const near = group(meadowTuft(true, level === 2), grass, capacity[0]);
+  const far = group(meadowTuft(false, level === 2), grass, capacity[1]);
+  const stones = group(boulder(3, level + 1), granite, capacity[2]);
   near.userData.patchSize = far.userData.patchSize = 10;
   const batches = [near, far, stones];
+  if (level === 2) {
+    const flowers = grass.clone();
+    flowers.defines = { LUPINE: 1 };
+    flowers.onBeforeCompile = grass.onBeforeCompile;
+    const patch = group(lupine(), flowers, meadows[2].capacity[3]);
+    patch.userData.patchSize = 10;
+    batches.push(patch);
+  }
   const update = streamCover(batches, level, jobs, refresh);
   return (eye: T.Vector3Like, time: number) => {
     breeze.value = time;
@@ -427,11 +490,7 @@ export function meadowMatrices(x: number, z: number, level: 0 | 1 | 2) {
   )) {
     const d = (a - x) ** 2 + (b - z) ** 2;
     if (cover && !stone && d > cover.fade ** 2 && angle > 3.1) continue;
-    const i = stone
-      ? batches.length - 1
-      : cover && d >= cover.near ** 2
-        ? 1
-        : 0;
+    const i = stone ? (cover ? 2 : 1) : cover && d >= cover.near ** 2 ? 1 : 0;
     if (counts[i] === batches[i].length) continue;
     pose.position.set(a, h, b);
     pose.rotation.y = angle;
@@ -439,6 +498,21 @@ export function meadowMatrices(x: number, z: number, level: 0 | 1 | 2) {
     pose.updateMatrix();
     pose.matrix.toArray(batches[i], counts[i]);
     counts[i] += 16;
+    if (
+      level === 2 &&
+      !stone &&
+      d < 28 ** 2 &&
+      h < 120 &&
+      angle < 1.1 &&
+      Math.sin(a * 1.42 + b * 0.31) + Math.cos(b * 1.6 - a * 0.28) > 1.45 &&
+      counts[3] < batches[3].length
+    ) {
+      pose.rotation.y = a * 2.4 + b * 1.6;
+      pose.scale.setScalar(0.52 + size * 0.62);
+      pose.updateMatrix();
+      pose.matrix.toArray(batches[3], counts[3]);
+      counts[3] += 16;
+    }
   }
   return batches.map((a, i) => a.subarray(0, counts[i]));
 }
