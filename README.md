@@ -62,7 +62,7 @@ The original valley is at the center of the 100 km² world. Use these shortcuts 
 
 Open Wildlands online and choose **Install Wildlands** in the top right when your browser offers it. You can also use your browser’s install or **Add to Home Screen** command. The installed game opens in its own window with the same controls.
 
-Wait for **Ready offline** before disconnecting. The first visit caches about 50 MB for the whole game, including all three graphics presets. Offline play works in a regular tab too. When **Update ready** appears, close all Wildlands tabs and windows and reopen the game. Updates keep your local save.
+Wait for **Ready offline** before disconnecting. The first visit caches about 50 MB for the whole game, including all three graphics presets. Offline play works in a regular tab too. Click **Update ready · Reload** to load the new version immediately. Your local save stays on this device. Other open tabs keep running until you reload them.
 
 To try this locally, run `npm run build` and `npm run preview`, then open the localhost URL. The service worker runs in production builds served at the site root over HTTPS or localhost. The development server leaves it disabled.
 

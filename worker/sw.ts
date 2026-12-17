@@ -27,18 +27,26 @@ async function install() {
   );
 }
 
+self.addEventListener("message", (event) => {
+  if (event.data === "SKIP_WAITING") event.waitUntil(self.skipWaiting());
+});
+
 self.addEventListener("activate", (event) => {
   event.waitUntil(activate());
 });
 
 async function activate() {
-  // Wait for the previous game's windows to close before removing its files.
   for (const key of await caches.keys()) {
     if (key.startsWith(prefix) && key !== shell) await caches.delete(key);
   }
-  const cache = await caches.open(assets);
-  for (const key of await cache.keys()) {
-    if (!urls.has(new URL(key.url).pathname)) await cache.delete(key);
+  // Other open tabs can still request their original hashed models and
+  // textures after a manual update. Prune them on a later activation.
+  const windows = await self.clients.matchAll({ includeUncontrolled: true });
+  if (windows.length <= 1) {
+    const cache = await caches.open(assets);
+    for (const key of await cache.keys()) {
+      if (!urls.has(new URL(key.url).pathname)) await cache.delete(key);
+    }
   }
   await self.clients.claim();
 }
@@ -48,7 +56,11 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (request.method !== "GET" || url.origin !== self.location.origin) return;
   const path = url.pathname === "/index.html" ? "/" : url.pathname;
-  const cacheName = urls.has(path) ? assets : pages.has(path) ? shell : null;
+  const cacheName = path.startsWith("/assets/")
+    ? assets
+    : pages.has(path)
+      ? shell
+      : null;
   if (!cacheName) return;
   event.respondWith(
     caches.match(path, { cacheName }).then((hit) => hit ?? fetch(request)),

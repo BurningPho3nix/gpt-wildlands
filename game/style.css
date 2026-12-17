@@ -428,13 +428,13 @@ small {
   gap: 5px;
   font-size: 14px;
 }
-#install {
+#app button {
   min-width: 0;
   font-size: inherit;
   background: #102421eb;
   color: #ffcb7a;
 }
-#install:is(:hover, :focus-visible) {
+#app button:is(:hover, :focus-visible) {
   background: #ffbf62;
   color: #152420;
 }
