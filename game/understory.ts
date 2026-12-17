@@ -1,6 +1,5 @@
 import type { Placement } from "./world.ts";
 import type { Model } from "./kit.ts";
-import { mainLayer } from "./visibility.ts";
 import * as T from "three";
 import { kit } from "./models.ts";
 import { elevation } from "./highlands.ts";
@@ -428,8 +427,11 @@ export function meadow(
   });
   if (level >= 2) grass.defines = { ALPINE_GRASS: 1 };
   const breeze = { value: 0 };
+  // Both cameras see the meadow streamed around the same hiker.
+  const meadowCentre = { value: new T.Vector2() };
   grass.onBeforeCompile = (shader) => {
     shader.uniforms.breeze = breeze;
+    shader.uniforms.meadowCentre = meadowCentre;
     // Use the blade's upward-facing normal on both sides for transmitted light.
     shader.fragmentShader = shader.fragmentShader.replace(
       "#include <normal_fragment_begin>",
@@ -445,7 +447,7 @@ export function meadow(
     `,
       );
     shader.vertexShader =
-      "uniform float breeze;\n" +
+      "uniform float breeze; uniform vec2 meadowCentre;\n" +
       shader.vertexShader.replace(
         "#include <begin_vertex>",
         `
@@ -454,7 +456,7 @@ export function meadow(
       float tip=max(position.y,0.);
       float wind=sin(dot(root,vec2(.65,.39))+breeze*1.6)+.4*sin(root.x*3.1+breeze*2.3);
       transformed.xz+=vec2(.19,.084)*wind*tip*tip;
-      float rangeToEye=distance(root,cameraPosition.xz);
+      float rangeToEye=distance(root,meadowCentre);
       #if defined(FERN) || defined(OAT)
         float edge=smoothstep(18.,26.,rangeToEye);
         vColor.rgb*=mix(vec3(.63,.9,1.08),vec3(1.19,1.,.84),.5+.5*sin(root.x*3.+root.y));
@@ -486,7 +488,6 @@ export function meadow(
     const m = new T.InstancedMesh(geometry, material, capacity);
     m.frustumCulled = false;
     m.receiveShadow = true;
-    m.layers.set(mainLayer);
     scene.add(m);
     return m;
   }
@@ -512,6 +513,7 @@ export function meadow(
   const update = streamCover(batches, level, jobs, refresh);
   return (eye: T.Vector3Like, time: number) => {
     breeze.value = time;
+    meadowCentre.value.set(eye.x, eye.z);
     return update(eye);
   };
 }
@@ -572,7 +574,6 @@ export function mountainCover(
   for (const m of batches) {
     m.frustumCulled = false;
     m.receiveShadow = true;
-    m.layers.set(mainLayer);
     scene.add(m);
   }
 

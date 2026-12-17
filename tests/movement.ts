@@ -1568,6 +1568,44 @@ test("late grass jobs cannot overwrite the latest destination", async () => {
   assert.equal(scene.children[0].count, 2);
 });
 
+test("the mirror draws streamed grass behind the hiker outside the main view", async () => {
+  const scene = new Scene();
+  const update = meadow(scene, new MeshStandardMaterial(), sceneryPool(0), 1);
+  const sources = scene.children.slice(0, 2);
+  const prepare = instanceVisibility(scene, new DirectionalLight());
+  const camera = new PerspectiveCamera(70, 16 / 9, 0.055, 100);
+  function draw(layer: number, z: number, yaw: number) {
+    camera.layers.set(layer);
+    camera.position.set(0, 1.65, z);
+    camera.rotation.y = yaw;
+    camera.updateMatrixWorld();
+    prepare(camera);
+  }
+  // The glass is at z=9. Its virtual eye looks back towards camp.
+  draw(mirrorLayer, 14, 0);
+  await update(V(0, 1, 4), 0);
+  draw(mainLayer, 4, Math.PI);
+  draw(mirrorLayer, 14, 0);
+  for (const source of sources) {
+    assert.ok(source instanceof InstancedMesh);
+    const patches = scene.children.filter(
+      (mesh): mesh is InstancedMesh =>
+        mesh instanceof InstancedMesh &&
+        mesh.geometry === source.geometry &&
+        mesh.visible,
+    );
+    const behind = (layer: number) => {
+      const batch = patches.find((mesh) => mesh.layers.isEnabled(layer));
+      assert.ok(batch && batch.count > 0);
+      for (let i = 0; i < batch.count; i++)
+        if (batch.instanceMatrix.array[16 * i + 14] < -1) return true;
+      return false;
+    };
+    assert.equal(behind(mainLayer), false);
+    assert.equal(behind(mirrorLayer), true);
+  }
+});
+
 test("main camera, shadows and reflection keep independent visible lists and instance colours", () => {
   for (const castShadow of [false, true]) {
     const scene = new Scene(),

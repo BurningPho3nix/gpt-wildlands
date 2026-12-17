@@ -188,8 +188,6 @@ export function valley(
     if (clustered) m.userData.patchSize = 5;
     m.receiveShadow = true;
     m.castShadow = shadow;
-    // Tiny flowers and individual blades only appear in the main view.
-    if (!shadow) m.layers.set(mainLayer);
     campDetails.add(m);
     return m;
   }
@@ -345,6 +343,12 @@ export function valley(
       }
     });
   if (tussock) instances(tussock, grass, false);
+  let coverChanged = false;
+  function refreshCover() {
+    // Cover can arrive after the initial reflection, even while paused.
+    coverChanged = true;
+    refresh();
+  }
   const updateCover = tussock
     ? mountainCover(
         scene,
@@ -352,14 +356,14 @@ export function valley(
         textures.coat,
         textures.kit["mossy-boulder"]!,
         jobs,
-        refresh,
+        refreshCover,
       )
     : meadow(
         scene,
         textures.granite,
         jobs,
         quality.cinematic ? 3 : ultra ? 2 : 1,
-        refresh,
+        refreshCover,
       );
   instances(
     kit((_box, p, _oval, _beam, add) => {
@@ -470,7 +474,10 @@ export function valley(
       skip = 0;
     mirror.onBeforeRender = function (renderer, scene, camera, ...rest) {
       const now = performance.now();
-      if (skip-- > 0 || now - last < (quality.low ? 50 : ultra ? 16 : 33))
+      if (
+        !coverChanged &&
+        (skip-- > 0 || now - last < (quality.low ? 50 : ultra ? 16 : 33))
+      )
         return;
       skip = ultra ? 0 : 1;
       const reflection = mirror.getReflectionCamera(camera);
@@ -478,6 +485,7 @@ export function valley(
       reflection.layers.enable(2);
       reflection.layers.enable(mirrorLayer);
       if (!crop(camera)) return;
+      coverChanged = false;
       last = now;
       // The main render just updated the entire world, including animated
       // skeletons. The separate virtual camera still updates normally.
