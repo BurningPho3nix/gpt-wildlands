@@ -1,3 +1,4 @@
+import type { snowpack } from "./snow.ts";
 import * as T from "three";
 import { elevation, radius } from "./highlands.ts";
 import type { Placement, XZ } from "./world.ts";
@@ -5,7 +6,6 @@ import type { streamedCells } from "./spatial.ts";
 
 const sun = new T.Vector3(-44, 49, -93).normalize();
 const gridSize = (2 * radius) / 10 + 1;
-const canopySize = 2176;
 
 // Sweep the same ten-metre height grid as the terrain, following the sun
 // from negative Z. Interpolate the incoming horizon between adjacent rays.
@@ -71,11 +71,15 @@ function texture(data: Uint8Array, size: number) {
 
 // One metre per texel, snapped to world coordinates. Keep the distant
 // canopy shadows anchored while the detailed shadow camera follows the hiker.
-export function alpineLight(field: Uint8Array, shadows: Uint8Array) {
+export function alpineLight(
+  field: Uint8Array,
+  shadows: Uint8Array,
+  cinematic = false,
+) {
   const ridges = texture(shadows, gridSize);
   const clouds = texture(field, 1024);
   clouds.wrapS = clouds.wrapT = T.RepeatWrapping;
-  const size = canopySize;
+  const size = cinematic ? 2880 : 2176;
   const shade = new Uint8Array(size * size);
   const canopy = texture(shade, size);
   const centre = new T.Vector2(Infinity, Infinity);
@@ -136,9 +140,45 @@ vec2 cloudUV(vec3 p, vec3 ray) {
   return (hit + vec2(3.1,-.8) * clock) / vec2(5200.,3700.);
 }
 `;
-export function skyMaterial(light: ReturnType<typeof alpineLight>) {
+// Apply the same depth and altitude dependent haze to the trees and the
+// ground below them, including the moving banks of mist in the valleys.
+export function alpineHaze(
+  shader: T.WebGLProgramParametersWithUniforms,
+  light: ReturnType<typeof alpineLight>,
+) {
+  Object.assign(shader.uniforms, light.uniforms);
+  shader.fragmentShader =
+    weather +
+    `
+    varying vec3 landscape;
+    vec3 aerialPerspective(vec3 color, vec3 point) {
+      vec3 ray=point-cameraPosition;
+      float dist=length(ray);
+      float basin=1.-smoothstep(38.,210.,point.y);
+      float bank=texture2D(clouds,point.xz*.00082+clock*.00037).r;
+      float mist=basin*smoothstep(.26,.65,bank)*smoothstep(80.,660.,dist);
+      float haze=1.-exp(-dist*(.00009+.00025*basin)-dist*dist*.00000016-.22*mist);
+      float glare=pow(max(0.,dot(normalize(ray),solar)),5.);
+      vec3 air=mix(vec3(.26,.41,.62),vec3(.58,.68,.77),basin);
+      air=mix(air,vec3(.55,.63,.73),smoothstep(1700.,2550.,dist));
+      air+=vec3(.36,.19,.09)*glare;
+      return mix(color,air,max(haze,smoothstep(1980.,2560.,dist)));
+    }
+  ` +
+    shader.fragmentShader.replace(
+      "#include <fog_fragment>",
+      "gl_FragColor.rgb=aerialPerspective(gl_FragColor.rgb,landscape);",
+    );
+}
+
+export function skyMaterial(
+  light: ReturnType<typeof alpineLight>,
+  cinematic = false,
+) {
+  const layers = cinematic ? 20 : 10;
   return new T.ShaderMaterial({
     depthWrite: false,
+    defines: cinematic ? { CINEMATIC: 1 } : {},
     uniforms: light.uniforms,
     vertexShader: `
       varying vec3 direction;
@@ -174,17 +214,28 @@ export function skyMaterial(light: ReturnType<typeof alpineLight>) {
         // ray offsets would otherwise blur the cloud edges at high resolution.
         vec2 dx=dFdx(uv), dy=dFdy(uv);
         float jitter=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
-        for(int i=0;i<10;i++){
-          float h=(float(i)+jitter)/10.;
+        for(int i=0;i<${layers};i++){
+          float h=(float(i)+jitter)/${layers}.;
           vec2 p=uv+shift*(h-.43);
           float mass=textureGrad(clouds,p,dx,dy).r;
           float detail=textureGrad(clouds,3.8*p+vec2(h*.053,h*.086),3.8*dx,3.8*dy).r;
           float density=mass+.21*(detail-.46)-.6*(h-.38)*(h-.38);
-          float alpha=fade*.54*smoothstep(.493,.635,density);
+          #ifdef CINEMATIC
+            float wisps=textureGrad(clouds,13.*p+vec2(h*.32,-h*.13),13.*dx,13.*dy).r;
+            density+=.115*(wisps-.49);
+            float alpha=fade*.35*smoothstep(.498,.642,density);
+          #else
+            float alpha=fade*.54*smoothstep(.493,.635,density);
+          #endif
           float shadow=textureGrad(clouds,p+towards*(1.-h),dx,dy).r;
           float lit=clamp(.12+h*1.03+(mass-shadow)*3.8-.92*(mass-.56),0.,1.);
           vec3 cloud=mix(vec3(.15,.23,.38),vec3(1.34,1.22,1.04),lit);
           cloud+=vec3(1.,.76,.46)*pow(sun,14.)*(.17+.47*lit);
+          #ifdef CINEMATIC
+            float occluder=textureGrad(clouds,p+2.4*towards*(1.-h),dx,dy).r;
+            cloud*=1.-.34*smoothstep(.49,.69,occluder)*(1.-h);
+            cloud+=vec3(.71,.61,.45)*pow(sun,9.)*smoothstep(.10,.24,density-shadow);
+          #endif
           vapor+=through*alpha*cloud;
           through*=1.-alpha;
         }
@@ -196,7 +247,16 @@ export function skyMaterial(light: ReturnType<typeof alpineLight>) {
 export function shadeMountains(
   shader: T.WebGLProgramParametersWithUniforms,
   light: ReturnType<typeof alpineLight>,
+  pack?: ReturnType<typeof snowpack>,
 ) {
+  const canopySize = light.uniforms.canopy.value.image.width;
+  if (pack) {
+    alpineHaze(shader, light);
+    Object.assign(shader.uniforms, pack.uniforms);
+    shader.fragmentShader =
+      "#define WIND_PACKED\nuniform sampler2D powder,tracks;\nuniform vec2 trackCentre;\n" +
+      shader.fragmentShader;
+  }
   Object.assign(shader.uniforms, light.uniforms);
   shader.vertexShader =
     "varying vec3 landscape;\n" +
@@ -205,9 +265,8 @@ export function shadeMountains(
       "#include <begin_vertex>\nlandscape=position;",
     );
   shader.fragmentShader =
-    weather +
+    (pack ? "" : weather + "\nvarying vec3 landscape;\n") +
     `
-    varying vec3 landscape;
     uniform sampler2D canopy, ridges;
     uniform vec2 canopyCentre;
   ` +
@@ -233,6 +292,32 @@ export function shadeMountains(
       vec3 snowfield = vec3(.78,.87,1.)*(.87+.28*fissure+.36*gully);
       diffuseColor.rgb = mix(diffuseColor.rgb * vec3(.80,.89,.83),
         mix(cliff, snowfield, frost), bare*.89);
+      #ifdef WIND_PACKED
+        // Lee slopes retain powder while sunlit faces expose darker bands.
+        vec3 faceNormal=normalize(vNormal)*mat3(viewMatrix);
+        float exposureToSun=dot(faceNormal,solar);
+        mat2 wind=mat2(.84,-.543,.543,.84);
+        vec2 p=wind*landscape.xz;
+        vec4 banked=texture2D(powder,p*.021);
+        vec2 warped=p+.95*banked.b+vec2(.16,.11)*sin(1.7*p.yx+.28*p);
+        vec4 drifts=texture2D(powder,warped*.185);
+        vec4 flakes=texture2D(powder,mat2(.64,.77,-.77,.64)*warped*1.16);
+        float windLoad=(banked.b-.5)*50.+(drifts.b-.5)*7.-18.*(exposureToSun-.4);
+        float snowline=landscape.y+windLoad+(gully-.14)*67.+fissure*58.-62.*ledge;
+        frost=smoothstep(133.,150.,snowline)*(1.-smoothstep(.36,.64,slope));
+        float closeUp=1.-smoothstep(8.,56.,length(vViewPosition));
+        vec2 local=(landscape.xz-trackCentre)/16.+.5;
+        float printDepth=texture2D(tracks,local).r;
+        vec2 tread=vec2(textureOffset(tracks,local,ivec2(1,0)).r-textureOffset(tracks,local,ivec2(-1,0)).r,
+                        textureOffset(tracks,local,ivec2(0,1)).r-textureOffset(tracks,local,ivec2(0,-1)).r);
+        vec2 bump=(((banked.rg-.5)*.12+(drifts.rg-.5)*.20+(flakes.rg-.5)*mat2(.64,.77,-.77,.64)*.21*closeUp)*wind)+.53*tread;
+        vec3 snowNormal=normalize(faceNormal+vec3(bump.x,0.,bump.y));
+        float driftHeight=.57*banked.b+.33*drifts.b+.10*flakes.b;
+        vec3 snowAlbedo=mix(vec3(.69,.78,.85),vec3(.93,.955,.985),smoothstep(.11,.82,driftHeight));
+        snowAlbedo*=1.-.35*printDepth;
+        // A separate snow albedo and normal keep dirt and stone off the drifts.
+        diffuseColor.rgb=mix(diffuseColor.rgb,mix(cliff,snowAlbedo,frost),bare);
+      #endif
       #include <normal_fragment_begin>
     `,
       )
@@ -241,6 +326,9 @@ export function shadeMountains(
         `
       vec3 relief=mix(texture2D(stoneNormal,ridge).xyz,texture2D(stoneNormal,wall).xyz,vertical)*2.-1.;
       normal=normalize(mix(normal,tbn*relief,bare*(.78-.58*frost)));
+      #ifdef WIND_PACKED
+        normal=normalize(mix(normal,mat3(viewMatrix)*snowNormal,frost*bare));
+      #endif
       #include <lights_lambert_fragment>
     `,
       )
@@ -250,12 +338,21 @@ export function shadeMountains(
       #include <lights_fragment_end>
       float dist=length(landscape-cameraPosition);
       vec2 offset=landscape.xz-canopyCentre;
-      float trees=texture2D(canopy,offset/${canopySize}.+.5).r*(1.-smoothstep(890.,996.,length(offset)));
+      float trees=texture2D(canopy,offset/${canopySize}.+.5).r*(1.-smoothstep(${canopySize / 2 - 198}.,${canopySize / 2 - 92}.,length(offset)));
       float shade=texture2D(ridges,landscape.xz/${gridSize * 10}.+.5).r;
       float cover=texture2D(clouds,cloudUV(landscape,solar)).r;
       float cloudShade=smoothstep(.46,.69,cover)*smoothstep(30.,240.,dist);
       reflectedLight.directDiffuse *= (1.-.89*shade)*(1.-.59*cloudShade)*(1.-.84*trees*smoothstep(42.,75.,dist));
       reflectedLight.indirectDiffuse *= (1.-.38*trees)*(1.-.29*shade);
+      #ifdef WIND_PACKED
+        vec3 eyeRay=normalize(cameraPosition-landscape);
+        float sheen=pow(max(0.,dot(normalize(solar+eyeRay),snowNormal)),16.);
+        float sparkle=smoothstep(.81,.985,flakes.a)*closeUp;
+        sparkle*=smoothstep(.2,.82,dot(snowNormal,eyeRay)+flakes.r-.4);
+        // Sunlit facets glint, shaded powder picks up diffuse blue skylight.
+        reflectedLight.directDiffuse*=1.+bare*frost*(.31*sheen+sparkle*(.83+2.*sheen));
+        reflectedLight.indirectDiffuse*=mix(vec3(1.),vec3(.995,1.,1.015),bare*frost);
+      #endif
     `,
       )
       .replace(

@@ -17,6 +17,7 @@ export function compactMaterial({
   unlit = false,
   textured = false,
   highland = false,
+  granite = false,
 }: {
   map?: T.Texture;
   leaf?: T.Texture;
@@ -24,12 +25,17 @@ export function compactMaterial({
   unlit?: boolean;
   textured?: boolean;
   highland?: boolean;
+  granite?: boolean;
 } = {}) {
   for (const tex of [map, leaf]) if (tex) tex.colorSpace = T.NoColorSpace;
   return new T.ShaderMaterial({
     side: cutout ? T.DoubleSide : T.FrontSide,
+    defines: granite ? { GRANITE: 1 } : {},
     uniforms: { albedo: { value: map }, grass: { value: leaf } },
     vertexShader: `
+ #ifdef GRANITE
+ varying mediump vec2 frost;
+ #endif
  varying highp vec2 coord;
  varying mediump vec3 tint;
  varying mediump float haze;
@@ -41,6 +47,10 @@ export function compactMaterial({
  #ifdef USE_INSTANCING
  p=instanceMatrix*p;
  n=mat3(instanceMatrix)*n;
+ #endif
+ #ifdef GRANITE
+ frost.x=smoothstep(128.,165.,(modelMatrix*p).y);
+ frost.y=normalize(mat3(modelMatrix)*n).y;
  #endif
  vec4 eye=modelViewMatrix*p;
  gl_Position=projectionMatrix*eye;
@@ -66,6 +76,9 @@ export function compactMaterial({
  }
  }`,
     fragmentShader: `
+ #ifdef GRANITE
+ varying mediump vec2 frost;
+ #endif
  uniform sampler2D albedo;
  uniform sampler2D grass;
  varying highp vec2 coord;
@@ -80,6 +93,11 @@ export function compactMaterial({
  ${cutout ? "if(sampleColor.a<.26) discard;" : ""}
  ${highland ? "sampleColor.rgb=mix(sampleColor.rgb,vec3(.21+.60*sampleColor.g),rock);" : ""}
  mediump vec3 surface=${leaf ? "mix(sampleColor.rgb,texture2D(grass,coord*1.4).rgb*vec3(.86,1.08,.72),tint.r)*(.57+.5*tint.g)" : "sampleColor.rgb*tint"};
+ #endif
+ #ifdef GRANITE
+ mediump vec3 mineral=vec3(.86,.93,1.)*(.14+.59*surface.r);
+ mediump vec3 powder=vec3(.86,.92,1.)*(.92+.19*sampleColor.r);
+ surface=mix(surface,mix(mineral,powder,smoothstep(.15,.55,frost.y)),frost.x);
  #endif
  gl_FragColor=vec4(mix(surface,vec3(.72,.79,.84),${unlit && !cutout ? "0." : "haze"}),1.);
  }`,

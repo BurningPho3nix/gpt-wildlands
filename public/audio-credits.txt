@@ -1,0 +1,29 @@
+Wildlands footsteps
+
+The game uses trimmed, filtered and level-matched mono excerpts, with fades
+and padding, encoded together in footsteps.mp3.
+
+Grass and ladder recordings licensed under Creative Commons Attribution 3.0
+https://creativecommons.org/licenses/by/3.0/
+
+  footstep-grass.wav by swuing
+  https://freesound.org/people/swuing/sounds/38874/
+
+  fboots on aluminum ladder 01 by Eelke
+  https://freesound.org/people/Eelke/sounds/462598/
+
+  Both adapted by congusbongus for Footsteps on different surfaces
+  https://opengameart.org/content/footsteps-on-different-surfaces
+
+CC0 recordings
+https://creativecommons.org/publicdomain/zero/1.0/
+
+  Gravel Footsteps by Ali_6868, via congusbongus
+  https://freesound.org/people/Ali_6868/packs/21608/
+  https://opengameart.org/content/footsteps-on-different-surfaces
+
+  Stone footsteps by Fantozzi, via qubodup
+  https://opengameart.org/content/fantozzis-footsteps-grasssand-stone
+
+  Walking on snow covered gravel by Corsica_S, edited by Iwan Gabovitch
+  https://opengameart.org/content/42-snow-and-gravel-footsteps

@@ -1,5 +1,5 @@
 import type { Vector3Like } from "three";
-import type { PlaySound } from "./climbing.ts";
+import { footing, type PlaySound } from "./footsteps.ts";
 import type { PlayerState } from "./save.ts";
 import { climbing } from "./climbing.ts";
 import R from "@dimforge/rapier3d-compat";
@@ -67,7 +67,10 @@ export function movement(world: R.World, sound: PlaySound = () => {}) {
     input.applyAxisAngle(V(0, 1, 0), yaw);
     const crouch = down("KeyC") || down("ControlLeft");
     if (crouch && !crouched) {
-      if (grounded && velocity.length() > 5.7) slide = 0.58;
+      if (grounded && velocity.length() > 5.7) {
+        slide = 0.58;
+        sound(footing(pos, motor), "slide", 0.52);
+      }
       capsule.setHalfHeight(0.26);
       pos.y -= 0.32;
       crouched = true;
@@ -119,15 +122,26 @@ export function movement(world: R.World, sound: PlaySound = () => {}) {
     motor.computeColliderMovement(capsule, velocity.clone().multiplyScalar(dt));
     const move = motor.computedMovement();
     player.setNextKinematicTranslation(pos.add(move));
+    const wasGrounded = grounded;
     grounded = motor.computedGrounded();
+    if (grounded && !wasGrounded && velocity.y < -4.5) {
+      sound(footing(pos, motor), "land", Math.min(1, -velocity.y / 8));
+    } else if (grounded && slide <= 0) {
+      // One full gait cycle is two steps. Lengthen the stride at speed and
+      // count actual travel so pushing against a wall doesn't make noise.
+      const distance = Math.hypot(move.x, move.z);
+      const pace = distance / dt;
+      const old = stride;
+      stride += (Math.PI * distance) / (0.74 + 0.19 * pace);
+      if (Math.round(old / Math.PI) !== Math.round(stride / Math.PI))
+        sound(
+          footing(pos, motor),
+          "step",
+          crouched ? 0.22 : Math.min(0.76, 0.23 + pace * 0.075),
+        );
+    }
     if (grounded && velocity.y < 0) velocity.y = 0;
     if (velocity.y > 0 && move.y <= 0.001) velocity.y = 0;
-    if (grounded) {
-      const old = stride;
-      stride += Math.hypot(move.x, move.z) * 3.25;
-      if (Math.floor(old / Math.PI) !== Math.floor(stride / Math.PI))
-        sound(95 + Math.random() * 30, 0.105, 0.044, 32);
-    }
   }
   return {
     advance,

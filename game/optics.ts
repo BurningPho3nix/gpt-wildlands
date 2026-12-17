@@ -3,7 +3,14 @@ import { FullScreenQuad } from "three/addons/postprocessing/Pass.js";
 
 // Reuse the main view's depth. No second geometry pass, and the mirror
 // stays in linear light until it is composited into the main scene.
-export function alpineOptics(renderer: T.WebGLRenderer, sun: T.Vector3) {
+export function alpineOptics(
+  renderer: T.WebGLRenderer,
+  sun: T.Vector3,
+  cinematic = false,
+) {
+  const rays = cinematic ? 48 : 28;
+  const samples = cinematic ? 32 : 16;
+  const downsample = cinematic ? 2 : 4;
   const gl = renderer.getContext() as WebGL2RenderingContext;
   const hdr =
     renderer.extensions.has("EXT_color_buffer_float") &&
@@ -31,6 +38,7 @@ export function alpineOptics(renderer: T.WebGLRenderer, sun: T.Vector3) {
   };
   const screen = {
     depthWrite: false,
+    defines: cinematic ? { CINEMATIC: 1 } : {},
     depthTest: false,
     vertexShader: `
       varying vec2 coord;
@@ -51,7 +59,7 @@ export function alpineOptics(renderer: T.WebGLRenderer, sun: T.Vector3) {
       return fract(52.982 * fract(dot(gl_FragCoord.xy, vec2(.06711056,.00583715))));
     }
   `;
-  // Trace the unobstructed sky towards the sun at quarter resolution.
+  // Trace the unobstructed sky towards the sun at reduced resolution.
   // Bright cloud edges and sunlit snow also supply a soft highlight glow.
   const air = new T.ShaderMaterial({
     ...screen,
@@ -64,9 +72,9 @@ export function alpineOptics(renderer: T.WebGLRenderer, sun: T.Vector3) {
         float amount = light.z * (1.-smoothstep(.15,.83,length(delta)));
         float shaft = 0.;
         if (amount > 0.) {
-          vec2 stepUV = delta * (.48/28.);
+          vec2 stepUV = delta * (.48/${rays}.);
           vec2 p = coord + stepUV * noise();
-          for(int i=0; i<28; i++, p+=stepUV) {
+          for(int i=0; i<${rays}; i++, p+=stepUV) {
             if (any(lessThan(p,vec2(0.))) || any(greaterThan(p,vec2(1.)))) break;
             float sky = smoothstep(450.,2000.,distanceAt(p));
             shaft += sky * min(texture2D(picture,p).r,1.);
@@ -77,7 +85,7 @@ export function alpineOptics(renderer: T.WebGLRenderer, sun: T.Vector3) {
           vec3 c = texture2D(picture,coord+vec2(float(i),float(j))*2./size).rgb;
           glow += max(min(c,vec3(3.))-vec3(.69),vec3(0.));
         }
-        gl_FragColor = vec4(glow/9.,shaft*amount/28.);
+        gl_FragColor = vec4(glow/9.,shaft*amount/${rays}.);
       }`,
   });
   const finish = new T.ShaderMaterial({
@@ -103,17 +111,31 @@ export function alpineOptics(renderer: T.WebGLRenderer, sun: T.Vector3) {
         vec3 n = normalize(cross(slope(origin,vec2(pixel.x,0.)), slope(origin,vec2(0.,pixel.y))));
         float scale = .5 * size.y * focal.y / z;
         float radius = min(58., .65 * scale);
+        #ifdef CINEMATIC
+          float broad = min(115., 1.65 * scale);
+        #endif
         float angle = noise() * 6.283185;
         vec2 dir = vec2(cos(angle),sin(angle));
         float shade = 0.;
-        for(int i=0; i<16; i++) {
-          float t=(float(i)+.5)/16.;
-          vec3 v=point(coord + round(dir * (2.+radius*t*t))*pixel)-origin;
+        for(int i=0; i<${samples}; i++) {
+          float t=(float(i)+.5)/${samples}.;
+          #ifdef CINEMATIC
+            // Alternate fine contact shadows and softer occlusion under canopies.
+            bool wide = i % 2 == 0;
+            float radiusPx=wide ? broad : radius;
+            vec3 v=point(coord + round(dir * (2.+radiusPx*t*t))*pixel)-origin;
+          #else
+            vec3 v=point(coord + round(dir * (2.+radius*t*t))*pixel)-origin;
+          #endif
           float d2=max(dot(v,v),.000001);
-          shade += max(0.,dot(n,v)*inversesqrt(d2)-.075)*(1.-smoothstep(.012,.49,d2));
+          #ifdef CINEMATIC
+            shade += max(0.,dot(n,v)*inversesqrt(d2)-.06)*(1.-smoothstep(.012,wide ? 2.8 : .49,d2));
+          #else
+            shade += max(0.,dot(n,v)*inversesqrt(d2)-.075)*(1.-smoothstep(.012,.49,d2));
+          #endif
           dir=mat2(-.73737,.67549,-.67549,-.73737)*dir;
         }
-        return min(.53,shade*.091)*(1.-smoothstep(27.,68.,z));
+        return min(.53,shade*${cinematic ? 0.056 : 0.091})*(1.-smoothstep(27.,68.,z));
       }
       void main() {
         vec3 rgb = texture2D(picture,coord).rgb;
@@ -126,9 +148,19 @@ export function alpineOptics(renderer: T.WebGLRenderer, sun: T.Vector3) {
         rgb += .125*fog.rgb + vec3(1.,.72,.39)*fog.a*.24;
         // Hold midtones, roll bright surfaces off gradually and keep a little
         // cool skylight in the deepest shadows.
+        #ifdef CINEMATIC
+          // Compress highlights by luminance to preserve the hue of blue
+          // snow shadows. Keep a little more contrast in the midtones.
+          rgb = max(vec3(0.),rgb*1.075);
+          float luma = dot(rgb,vec3(.2126,.7152,.0722));
+          float peak = max(luma-.46,0.);
+          rgb *= (min(luma,.46)+peak/(1.+peak/.63))/max(luma,.00001);
+          rgb *= mix(vec3(.94,.97,1.02),vec3(1.035,1.,.96),smoothstep(.05,.75,luma));
+        #else
         rgb = max(vec3(0.),rgb*1.14);
         vec3 shoulder = max(rgb-.48,0.);
         rgb = min(rgb,vec3(.48)) + shoulder / (1.+shoulder/.57);
+        #endif
         rgb += vec3(.002,.003,.005);
         gl_FragColor = vec4(rgb,1.);
         #include <colorspace_fragment>
@@ -140,7 +172,10 @@ export function alpineOptics(renderer: T.WebGLRenderer, sun: T.Vector3) {
     render(scene: T.Scene, camera: T.PerspectiveCamera) {
       renderer.getDrawingBufferSize(size);
       target.setSize(size.x, size.y);
-      scatter.setSize(Math.ceil(size.x / 4), Math.ceil(size.y / 4));
+      scatter.setSize(
+        Math.ceil(size.x / downsample),
+        Math.ceil(size.y / downsample),
+      );
       clip.set(camera.near, 1 - camera.near / camera.far);
       projection.set(
         camera.projectionMatrix.elements[0],

@@ -52,7 +52,12 @@ export function valley(
   function solid(g: T.BufferGeometry, x = 0, y = 0, z = 0, rock = false) {
     const m = add(mesh(g, textures.wood), x, y, z),
       p = g.attributes.position;
-    fixed?.("trimesh", [p.array, g.index?.array], [x, y, z], rock);
+    fixed?.(
+      "trimesh",
+      [p.array, g.index?.array],
+      [x, y, z],
+      rock ? "terrain" : undefined,
+    );
     return m;
   }
   const offset =
@@ -276,8 +281,18 @@ export function valley(
     fixed?.("ball", [0.79 * s], [x, y, z]);
   }
   if (!compact) {
-    outcrops(campDetails, rocks, textures.granite, ultra ? 6 : 4);
-    outcrops(campDetails, campRocks, textures.granite, ultra ? 12 : 8);
+    outcrops(
+      campDetails,
+      rocks,
+      textures.granite,
+      quality.cinematic ? 9 : ultra ? 6 : 4,
+    );
+    outcrops(
+      campDetails,
+      campRocks,
+      textures.granite,
+      quality.cinematic ? 16 : ultra ? 12 : 8,
+    );
   }
   const grass: Placement[] = [],
     flowers: Placement[] = [],
@@ -339,7 +354,13 @@ export function valley(
         jobs,
         refresh,
       )
-    : meadow(scene, textures.granite, jobs, ultra ? 2 : 1, refresh);
+    : meadow(
+        scene,
+        textures.granite,
+        jobs,
+        quality.cinematic ? 3 : ultra ? 2 : 1,
+        refresh,
+      );
   instances(
     kit((_box, p, _oval, _beam, add) => {
       if (!compact) {
@@ -499,7 +520,7 @@ export function valley(
       eye.x ** 2 + eye.z ** 2 < (quality.low ? 265 : 510) ** 2;
     reflectedTerrain.visible = terrain.visible =
       Math.max(Math.abs(eye.x), Math.abs(eye.z)) <
-      (ultra ? 2550 : detailed ? 2100 : 1550);
+      (quality.cinematic ? 3050 : ultra ? 2550 : detailed ? 2100 : 1550);
     updateMountains(eye);
 
     if (cull) centre.copy(eye);

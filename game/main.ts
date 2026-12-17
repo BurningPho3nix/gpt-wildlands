@@ -1,3 +1,4 @@
+import { footstep, resumeAudio, silenceSteps } from "./audio.ts";
 import type { Action, Frame } from "./simulation.ts";
 import type { XZ } from "./world.ts";
 import { mainLayer } from "./visibility.ts";
@@ -58,6 +59,7 @@ async function buildView(name: Preset, canvas: HTMLCanvasElement) {
       scene,
       quality,
       quality.ultra ? Promise.all([jobs("clouds"), jobs("ridges")]) : undefined,
+      quality.cinematic ? jobs("snow") : undefined,
     ),
     loadKit(quality.detail),
     hiker(scene, quality),
@@ -92,7 +94,9 @@ async function buildView(name: Preset, canvas: HTMLCanvasElement) {
   renderer.shadowMap.type = quality.low ? T.BasicShadowMap : T.PCFShadowMap;
   renderer.outputColorSpace = T.SRGBColorSpace;
   const display = resolution(renderer, name);
-  const optics = textures.light && alpineOptics(renderer, textures.light.sun);
+  const optics =
+    textures.light &&
+    alpineOptics(renderer, textures.light.sun, quality.cinematic);
   return {
     scene,
     canvas,
@@ -250,46 +254,16 @@ function advance(elapsed: number) {
       if (sent !== generation) return;
       state = next;
       state.reset = input.actions.includes("reset");
-      if (running) for (const args of next.sounds) footstep(...args);
+      if (running)
+        for (const args of next.sounds) {
+          footstep(...args);
+          if (args[0] === "snow" && args[1] === "step")
+            view.textures.pack?.stamp(next.outing.position, input.yaw);
+        }
     })
     .finally(() => {
       busy = false;
     });
-}
-let audio: AudioContext | undefined;
-function footstep(f: number, d: number, level: number, end: number) {
-  if (!audio) return;
-  const noise = audio.createBuffer(
-    1,
-    Math.floor(audio.sampleRate * 0.145),
-    audio.sampleRate,
-  );
-  const data = noise.getChannelData(0);
-  for (let i = 0; i < data.length; i++)
-    data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / data.length, 3);
-  const source = audio.createBufferSource(),
-    filter = audio.createBiquadFilter(),
-    gain = audio.createGain();
-  source.buffer = noise;
-  filter.frequency.value = 600 + Math.random() * 680;
-  gain.gain.value = 0.29;
-  source.connect(filter).connect(gain).connect(audio.destination);
-  source.start();
-  sound(f, d, level, end);
-}
-function sound(f: number, length: number, level = 0.05, end = f / 2) {
-  if (!audio) return;
-  const o = audio.createOscillator(),
-    gain = audio.createGain(),
-    now = audio.currentTime;
-  o.type = "triangle";
-  o.frequency.value = f;
-  o.frequency.exponentialRampToValueAtTime(end, now + length);
-  gain.gain.value = level;
-  gain.gain.exponentialRampToValueAtTime(0.0001, now + length);
-  o.connect(gain).connect(audio.destination);
-  o.start();
-  o.stop(now + length);
 }
 function reset() {
   touch.reset();
@@ -333,6 +307,7 @@ function pause() {
   if (!running) return;
   save();
   running = false;
+  silenceSteps();
   touch.release();
   keys.clear();
   actions.length = elapsedPending = 0;
@@ -345,8 +320,7 @@ function pause() {
     "Cedar Pass   /   " + nearestSite(state.outing.position);
 }
 function start() {
-  audio ??= new AudioContext();
-  audio.resume();
+  void resumeAudio();
   view.display.reset();
   started = running = true;
   $("menu").hidden = true;

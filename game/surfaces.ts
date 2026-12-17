@@ -1,3 +1,4 @@
+import { snowpack } from "./snow.ts";
 import { alpineLight, skyMaterial, shadeMountains } from "./alpine.ts";
 import type { Quality } from "./quality.ts";
 import type { Kit } from "./kit.ts";
@@ -19,6 +20,7 @@ export async function surfaces(
   scene: T.Scene,
   quality: Quality,
   lighting?: Promise<[Uint8Array, Uint8Array]>,
+  snow?: Promise<Uint8Array>,
 ) {
   const loader = new T.TextureLoader();
   const [
@@ -31,6 +33,7 @@ export async function surfaces(
     graniteMap,
     graniteNormal,
     field,
+    powder,
   ] = await Promise.all([
     loader.loadAsync(
       quality.low
@@ -45,6 +48,7 @@ export async function surfaces(
     loader.loadAsync(quality.low ? rockSmall : rock),
     quality.low ? null : loader.loadAsync(rockNormals),
     lighting,
+    snow,
   ]);
   for (const t of [sky, leaf, dirt, map, graniteMap])
     t.colorSpace = T.SRGBColorSpace;
@@ -59,17 +63,18 @@ export async function surfaces(
   ]) {
     if (t) {
       t.wrapS = t.wrapT = T.RepeatWrapping;
-      t.anisotropy = [1, 2, 8][quality.detail];
+      t.anisotropy = quality.cinematic ? 16 : [1, 2, 8][quality.detail];
     }
   }
   // Keep the full panorama for the sky, but prefilter a small copy for rough surfaces.
   // The panorama follows the eye. Fade the photographed ground into distant haze.
   sky.colorSpace = T.NoColorSpace;
-  const light = field && alpineLight(...field);
+  const pack = powder && snowpack(powder);
+  const light = field && alpineLight(...field, quality.cinematic);
   const dome = new T.Mesh(
     new T.SphereGeometry(3550, 48, 30).scale(-1, 1, 1),
     light
-      ? skyMaterial(light)
+      ? skyMaterial(light, quality.cinematic)
       : new T.ShaderMaterial({
           depthWrite: false,
           uniforms: { sky: { value: sky } },
@@ -98,8 +103,8 @@ export async function surfaces(
   scene.add(dome);
   if (quality.detail === 2) {
     const env = document.createElement("canvas");
-    env.width = 1024;
-    env.height = 512;
+    env.width = quality.cinematic ? 2048 : 1024;
+    env.height = env.width / 2;
     env.getContext("2d")!.drawImage(sky.image, 0, 0, env.width, env.height);
     scene.environment = new T.CanvasTexture(env);
     scene.environment.mapping = T.EquirectangularReflectionMapping;
@@ -108,21 +113,13 @@ export async function surfaces(
     scene.environmentIntensity = light ? 0.58 : 0.43;
   }
 
-  const granite = quality.low
-    ? compactMaterial({ map: graniteMap })
-    : new T.MeshStandardMaterial({
-        map: graniteMap,
-        vertexColors: true,
-        normalMap: graniteNormal,
-        roughness: 0.96,
-      });
   dirt.repeat.set(78, 78);
   normal?.repeat.set(78, 78);
   if (quality.low) {
     const paint = compactMaterial();
     return {
       low: true,
-      granite,
+      granite: compactMaterial({ map: graniteMap, granite: true }),
       mountains: compactMaterial({ map: leaf, highland: true }),
       land: compactMaterial({ map: dirt, leaf }),
       wood: compactMaterial({ map }),
@@ -133,6 +130,57 @@ export async function surfaces(
       crate: paint,
     };
   }
+  const granite = new T.MeshStandardMaterial({
+    map: graniteMap,
+    vertexColors: true,
+    normalMap: graniteNormal,
+    roughness: 0.96,
+  });
+  granite.onBeforeCompile = (shader) => {
+    if (pack) {
+      shader.uniforms.powder = pack.uniforms.powder;
+      shader.fragmentShader =
+        "#define WIND_PACKED\nuniform sampler2D powder;\n" +
+        shader.fragmentShader;
+    }
+    // Both normals and vViewPosition are in view space. Project onto world
+    // up so the snow stays put on instances, cliff LODs and reflections.
+    shader.fragmentShader = shader.fragmentShader.replace(
+      "#include <normal_fragment_maps>",
+      `
+      vec3 up = viewMatrix[1].xyz;
+      float altitude = cameraPosition.y - dot(up, vViewPosition);
+      float frost = smoothstep(128., 165., altitude);
+      float grain = clamp(sampledDiffuseColor.r * 3., 0., 1.);
+      float cap = frost * smoothstep(.10,.48,dot(up,normal)+.18*(grain-.5));
+      vec3 mineral = vec3(.105,.119,.14) * (.58+grain);
+      vec3 snowColor = vec3(.78,.87,1.) * (.88+.22*grain);
+      #ifdef WIND_PACKED
+        vec3 surfacePoint = cameraPosition - vViewPosition * mat3(viewMatrix);
+        // Project fractured stone onto all three axes. Sampling horizontal
+        // UVs alone stretches snow into vertical stripes on steep walls.
+        vec3 axis = pow(abs(normal*mat3(viewMatrix)),vec3(4.));
+        axis/=dot(axis,vec3(1.));
+        vec3 block = surfacePoint*.31;
+        vec3 fault = texture2D(map,block.zy).rgb*axis.x+
+                     texture2D(map,block.xz).rgb*axis.y+
+                     texture2D(map,block.xy).rgb*axis.z;
+        float crack=clamp(3.*fault.r,0.,1.);
+        mineral=vec3(.098,.116,.148)*(.48+1.12*crack+.32*grain);
+        vec4 crystals=texture2D(powder,surfacePoint.xz*.65+surfacePoint.y*vec2(.21,.32));
+        cap=frost*smoothstep(.13,.41,dot(up,normal)+.34*(crystals.b-.5)+.38*(crack-.38));
+        snowColor = vec3(.81,.885,.985)*(.86+.24*crystals.b);
+      #endif
+      diffuseColor.rgb = mix(mix(diffuseColor.rgb,mineral,frost),snowColor,cap);
+      #include <normal_fragment_maps>
+      normal = normalize(mix(normal, nonPerturbedNormal, .86*cap));
+      #ifdef WIND_PACKED
+        normal=normalize(normal+cap*mat3(viewMatrix)*vec3(crystals.r-.5,0.,crystals.g-.5)*.24);
+        roughnessFactor=mix(roughnessFactor,.57,cap);
+      #endif
+      `,
+    );
+  };
   const land = new T.MeshLambertMaterial({
     map: dirt,
     normalMap: normal,
@@ -190,7 +238,7 @@ export async function surfaces(
  #endif`,
         )
         .replace("#include <color_fragment>", "");
-    if (light) shadeMountains(shader, light);
+    if (light) shadeMountains(shader, light, pack);
   };
   const wood = new T.MeshStandardMaterial({
     map,
@@ -225,5 +273,5 @@ export async function surfaces(
     metal = finish(0.38, 0.47, 0.002),
     rubber = finish(0.56, 0.02, 0.005),
     crate = finish(0.86, 0.06, 0.008);
-  return { granite, land, wood, dome, coat, metal, rubber, crate, light };
+  return { granite, land, wood, dome, coat, metal, rubber, crate, light, pack };
 }

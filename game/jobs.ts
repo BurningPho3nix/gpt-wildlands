@@ -1,3 +1,4 @@
+import { snowField } from "./snow.ts";
 import { cloudField, ridgeShade } from "./alpine.ts";
 import { paintNeedles } from "./forest.ts";
 import { pack } from "./geometry.ts";
@@ -7,6 +8,7 @@ import { horizonStrip, mountainMesh } from "./highlands.ts";
 import { meadowMatrices } from "./understory.ts";
 
 type Generators = {
+  snow: typeof snowField;
   clouds: typeof cloudField;
   ridges: typeof ridgeShade;
   horizon: typeof horizonStrip;
@@ -27,6 +29,8 @@ export function generate(task: Task): Result<Task[0]> {
   switch (task[0]) {
     case "ridges":
       return ridgeShade();
+    case "snow":
+      return snowField();
     case "clouds":
       return cloudField();
     case "horizon":

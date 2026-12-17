@@ -13,9 +13,10 @@ export interface Quality {
   aa: boolean;
   low?: boolean;
   ultra?: boolean;
+  cinematic?: boolean;
   detail: 0 | 1 | 2;
 }
-export type Preset = "potato" | "normal" | "get wrecked";
+export type Preset = "potato" | "normal" | "high" | "get wrecked";
 export const profiles: Record<Preset, Quality> = {
   potato: {
     piMultiplier: 1,
@@ -40,7 +41,7 @@ export const profiles: Record<Preset, Quality> = {
     aa: true,
     detail: 2,
   },
-  "get wrecked": {
+  high: {
     piMultiplier: 400,
     pixels: 3840 * 2160,
     shadows: 6144,
@@ -51,6 +52,19 @@ export const profiles: Record<Preset, Quality> = {
     aa: true,
     detail: 2,
     ultra: true,
+  },
+  "get wrecked": {
+    piMultiplier: 800,
+    pixels: 3840 * 2160,
+    shadows: 8192,
+    mirror: 4096,
+    campScatter: 74000,
+    branches: 58,
+    treeRange: [82, 240, 1350],
+    aa: true,
+    detail: 2,
+    ultra: true,
+    cinematic: true,
   },
 };
 export const isPreset = (name: unknown): name is Preset =>

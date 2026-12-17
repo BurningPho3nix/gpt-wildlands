@@ -1,13 +1,8 @@
 import type { Vector3, Vector3Like } from "three";
 import R from "@dimforge/rapier3d-compat";
 import { V } from "./models.ts";
+import { footings, type PlaySound } from "./footsteps.ts";
 
-export type PlaySound = (
-  frequency: number,
-  duration: number,
-  level: number,
-  end: number,
-) => void;
 export interface ClimbState {
   inward: Vector3Like;
   ledge?: Vector3Like | null;
@@ -40,8 +35,10 @@ export function climbing(
     distance: number,
     remaining: number;
   let waiting: boolean;
+  let gripSurface: "rock" | "metal" = "rock";
   function reset() {
     waiting = false;
+    gripSurface = "rock";
     inward = ledge = null;
     available = false;
     cooldown = distance = remaining = 0;
@@ -106,8 +103,8 @@ export function climbing(
     const length = Math.hypot(step.x, step.y, step.z);
     const old = distance;
     distance += length;
-    if (Math.floor(old / 0.43) !== Math.floor(distance / 0.43))
-      sound(74, 0.085, 0.025, 45);
+    if (Math.floor(old / 0.86) !== Math.floor(distance / 0.86))
+      sound(gripSurface, "climb", 0.42);
     return pos.add(step);
   }
   function update(
@@ -146,6 +143,7 @@ export function climbing(
     velocity.setScalar(0);
     if (!ledge) {
       if (!hit) return;
+      gripSurface = footings.get(hit.collider) === "metal" ? "metal" : "rock";
       reach = hit.timeOfImpact;
       const normal = V().copy(hit.normal);
       const horizontal = normal.clone().setY(0).normalize();

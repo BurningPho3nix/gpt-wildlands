@@ -187,7 +187,7 @@ try {
     writeFileSync("dist/" + name + ".png", Buffer.from(picture, "base64"));
     if (errors.length) throw Error(errors.join("\n"));
   }
-  // At the 400× reference rate eight seconds may include only one frame.
+  // At the 800× reference rate a single frame can take over 13 seconds.
   // Allow at least a dozen completed frames at that rate on the Pi.
   await measure("bench", Math.max(8, 2 * Math.ceil(piMultiplier / 10)), true);
   if (process.env.ROUTES) {

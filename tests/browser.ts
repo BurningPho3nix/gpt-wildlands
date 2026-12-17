@@ -50,6 +50,7 @@ try {
   assert.deepEqual(await p.locator("#presets button").allTextContents(), [
     "potato",
     "normal",
+    "high",
     "get wrecked",
   ]);
   const fullscreen = p.getByRole("checkbox", { name: "Fullscreen" });
@@ -70,7 +71,7 @@ try {
   async function changePreset(name: import("../game/quality.ts").Preset) {
     await p.click("#graphics");
     const selected = p.locator("#presets button").filter({ hasText: name });
-    if (name === "get wrecked") {
+    if (name === "high" || name === "get wrecked") {
       // The alpine passes run after the scene has been multisampled. Check
       // the scene framebuffer while it is bound, not the presentation canvas.
       await p.evaluate(() => {
@@ -107,7 +108,7 @@ try {
       ),
       name === "normal",
     );
-    if (name === "get wrecked")
+    if (name === "high" || name === "get wrecked")
       assert.equal(await p.getAttribute("#view", "data-msaa"), "true");
     await p.click("#close");
     console.log("Applied without navigation", name);
@@ -322,7 +323,7 @@ try {
     const bearing = (await p.locator("#bearing").textContent())!;
     const location = (await p.locator("#status").textContent())!;
     assert.notEqual(bearing, "N  0°");
-    for (const name of ["normal", "get wrecked", "potato"] as const) {
+    for (const name of ["normal", "high", "get wrecked", "potato"] as const) {
       await p.keyboard.press("Escape");
       await p.waitForSelector("#menu");
       await changePreset(name);

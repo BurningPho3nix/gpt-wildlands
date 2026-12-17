@@ -14,6 +14,7 @@ import {
   MeshLambertMaterial,
   MeshStandardMaterial,
   PerspectiveCamera,
+  RepeatWrapping,
   Scene,
   ShaderMaterial,
   SkinnedMesh,
@@ -33,6 +34,7 @@ import {
   crags,
   weatherGranite,
 } from "../game/crags.ts";
+import type { PlaySound } from "../game/footsteps.ts";
 import { spruceCrown } from "../game/forest.ts";
 import { unpack as unpackGeometry } from "../game/geometry.ts";
 import { localPopulation, population, treeCell } from "../game/habitats.ts";
@@ -63,6 +65,7 @@ import {
   saveKey,
   saveOuting,
 } from "../game/save.ts";
+import { snowpack } from "../game/snow.ts";
 import { partition, streamedCells } from "../game/spatial.ts";
 import { species, type Species } from "../game/species.ts";
 import { terrainMesh, trail } from "../game/trail.ts";
@@ -89,12 +92,23 @@ import { sceneryPool, workerBudget } from "../game/workers.ts";
 import { type CollisionShape, type Placement } from "../game/world.ts";
 
 await R.init();
-function setup() {
+function setup(land?: BufferGeometry) {
   const w = new R.World(V(0, -16, 0));
-  w.createCollider(
-    R.ColliderDesc.cuboid(150, 0.5, 150).setTranslation(0, -0.5, 0),
-  );
-  const motion = movement(w);
+  if (land)
+    installShapes(w, [
+      [
+        "trimesh",
+        [land.attributes.position.array, land.index!.array],
+        [0, 0, 0],
+        "terrain",
+      ],
+    ]);
+  else
+    w.createCollider(
+      R.ColliderDesc.cuboid(150, 0.5, 150).setTranslation(0, -0.5, 0),
+    );
+  const sounds: Parameters<PlaySound>[] = [];
+  const motion = movement(w, (...args) => sounds.push(args));
   const tick = (frames: number, ...keys: string[]) => {
     for (let i = 0; i < frames; i++) {
       motion.advance((k: string) => Number(keys.includes(k)), 0, false);
@@ -103,8 +117,53 @@ function setup() {
     return motion.player.translation();
   };
   tick(10);
-  return { motion, tick, w };
+  return { motion, tick, w, sounds };
 }
+test("contacts follow the trail, gait and actual movement", () => {
+  const { tick, sounds, w } = setup(terrainMesh());
+  tick(60);
+  assert.equal(sounds.length, 0);
+  tick(180, "KeyD");
+  const walk = sounds.splice(0);
+  assert.ok(walk.length >= 7 && walk.length <= 9);
+  assert.equal(walk[0][0], "gravel");
+  assert.equal(walk.at(-1)?.[0], "grass");
+  tick(180, "KeyD", "ShiftLeft");
+  const run = sounds.splice(0);
+  assert.ok(run.length > walk.length && run.length <= 11);
+  assert.ok(run.at(-1)![2] > walk.at(-1)![2]);
+  tick(32, "KeyC", "KeyD");
+  assert.deepEqual(
+    sounds.splice(0).map((s) => s[1]),
+    ["slide"],
+  );
+  tick(90, "KeyC", "KeyD");
+  assert.ok(sounds.length > 0 && sounds.every((s) => s[2] < walk[0][2]));
+  const { x } = tick(1);
+  w.createCollider(
+    R.ColliderDesc.cuboid(0.5, 2, 5).setTranslation(x + 2, 1, 0),
+  );
+  tick(60, "KeyD");
+  sounds.length = 0;
+  tick(120, "KeyD");
+  assert.equal(sounds.length, 0);
+});
+test("no steps in flight and one landing on snow", () => {
+  const { tick, sounds, motion, w } = setup();
+  const [, x, z] = sites[1];
+  terrainContacts(w)({ x, z });
+  motion.player.setTranslation(V(x, elevation(x, z) + 0.94, z), true);
+  w.step();
+  tick(10);
+  motion.queueJump();
+  tick(24, "Space", "KeyD");
+  assert.equal(sounds.length, 0);
+  tick(55);
+  assert.deepEqual(
+    sounds.map(([surface, kind]) => [surface, kind]),
+    [["snow", "land"]],
+  );
+});
 test("walk, sprint, slide, stand and reset", () => {
   const { tick, motion } = setup();
   const walk = tick(60, "KeyW");
@@ -567,7 +626,7 @@ test("climb the actual Meadow crag and lookout ladder", () => {
     [150, elevation(150, -30), -26, elevation(150, -30) + 4],
     [-9.3, 0, -8, 5],
   ]) {
-    const { w, tick, motion } = setup();
+    const { w, tick, motion, sounds } = setup();
     const shapes: CollisionShape[] = [];
     crags(
       new Scene(),
@@ -596,6 +655,11 @@ test("climb the actual Meadow crag and lookout ladder", () => {
       if (pulled && !motion.climbing) break;
     }
     const end = tick(12);
+    const grips = sounds.filter(([, action]) => action === "climb");
+    assert.ok(grips.length > 0);
+    assert.ok(
+      grips.every(([material]) => material === (x === 150 ? "rock" : "metal")),
+    );
     assert.ok(
       gripped && pulled && end.y > top + 0.8,
       JSON.stringify({ x, gripped, pulled, end, top }),
@@ -1085,10 +1149,10 @@ test("rebuilding the terrain view reuses the collision tiles under the hiker", (
   const world = new R.World(V(0, -16, 0)),
     colliders = new Map<string, R.Collider>();
   let original;
-  for (const detail of [0, 1, 2, 0] as const) {
+  for (const quality of Object.values(profiles)) {
     const update = terrainStream(
       new Scene(),
-      { detail },
+      quality,
       new MeshStandardMaterial(),
     );
     terrainContacts(world, colliders)({ x: 3421, z: -2230 });
@@ -1316,12 +1380,12 @@ test("detailed foliage and granite have complete geometry and retain the climb s
   );
 });
 
-test("normal and get wrecked stream distinct meadows while potato keeps static camp grass", async () => {
+test("normal, high and get wrecked stream distinct meadows while potato keeps static camp grass", async () => {
   const local = sceneryPool(0);
   const sparse = await local("meadow", 0, 0, 0);
   assert.equal(sparse[0].length, 0);
   let previous = 0;
-  for (const level of [1, 2] as const) {
+  for (const level of [1, 2, 3] as const) {
     const scene = new Scene();
     const update = meadow(scene, new MeshStandardMaterial(), local, level);
     await update(V(0, 1, 0), 0);
@@ -1335,7 +1399,7 @@ test("normal and get wrecked stream distinct meadows while potato keeps static c
     assert.ok(near.count + far.count > previous);
     previous = near.count + far.count;
     const plants = scene.children.slice(3);
-    assert.equal(plants.length, level === 2 ? 3 : 0);
+    assert.equal(plants.length, level >= 2 ? 3 : 0);
     for (const plant of plants) {
       assert.ok(
         plant instanceof InstancedMesh &&
@@ -1356,6 +1420,22 @@ test("normal and get wrecked stream distinct meadows while potato keeps static c
     assert.equal(near.count + far.count, 0);
     for (const plant of plants)
       assert.ok(plant instanceof InstancedMesh && plant.count === 0);
+  }
+});
+
+test("snow buries small stones but leaves large ones partly exposed", async () => {
+  const local = sceneryPool(0);
+  for (const level of [1, 2, 3] as const) {
+    const camp = (await local("meadow", 0, 0, level))[2];
+    const summit = (await local("meadow", 40, -660, level))[2];
+    assert.ok(summit.length > 0 && summit.length < camp.length / 3);
+    for (let i = 0; i < summit.length; i += 16) {
+      const size = summit[i + 5];
+      const height = elevation(summit[i + 12], summit[i + 14]);
+      const buried = height - summit[i + 13];
+      assert.ok(size > 0.24);
+      assert.ok(buried > 0 && buried < size / 2);
+    }
   }
 });
 
@@ -1790,18 +1870,62 @@ test("cloud lighting and canopy shade stay anchored when the camera moves", asyn
   assert.equal(data[texel], 0);
 });
 
+test("snow relief is tileable and boot impressions stay fixed as the map moves", async () => {
+  const local = sceneryPool(0);
+  const field = await local("snow");
+  const { stamp, uniforms } = snowpack(field);
+  const { powder, tracks, trackCentre } = uniforms;
+  assert.equal(powder.value.wrapS, RepeatWrapping);
+  assert.equal(powder.value.wrapT, RepeatWrapping);
+  assert.equal(field.length, 512 * 512 * 4);
+  for (const channel of [0, 1, 2, 3]) {
+    assert.ok(field.some((v, i) => i % 4 === channel && v < 80));
+    assert.ok(field.some((v, i) => i % 4 === channel && v > 175));
+  }
+  const data = tracks.value.image.data!;
+  const depth = (x: number, z: number) =>
+    data[
+      (256 + Math.floor((z - trackCentre.value.y) * 32)) * 512 +
+        256 +
+        Math.floor((x - trackCentre.value.x) * 32)
+    ];
+  assert.ok(data.every((v) => v === 0));
+  stamp({ x: 40, z: -660 }, 0);
+  const heel = depth(39.895, -659.91);
+  assert.ok(heel > 170);
+  assert.equal(depth(40.105, -659.91), 0);
+  stamp({ x: 40, z: -661.5 }, 0);
+  assert.equal(depth(39.895, -659.91), heel);
+  assert.ok(depth(40.105, -661.41) > 170);
+  stamp({ x: -4200, z: 4300 }, Math.PI);
+  assert.ok(data.some((v) => v > 170));
+  assert.ok(data.filter((v) => v > 0).length < 120);
+});
+
 test("graphics budgets preserve resolution targets and scale with the Pi reference", () => {
-  const tiers = [profiles.potato, profiles.normal, profiles["get wrecked"]];
+  const tiers = [
+    profiles.potato,
+    profiles.normal,
+    profiles.high,
+    profiles["get wrecked"],
+  ];
   assert.deepEqual(
     tiers.map((q) => 60 / q.piMultiplier),
-    [60, 1.2, 0.15],
+    [60, 1.2, 0.15, 0.075],
   );
   assert.deepEqual(
     tiers.map((q) => q.pixels),
-    [1280 * 720, 2560 * 1440, 3840 * 2160],
+    [1280 * 720, 2560 * 1440, 3840 * 2160, 3840 * 2160],
   );
   assert.deepEqual(profiles.normal.treeRange, [42, 94, 350]);
-  assert.deepEqual(profiles["get wrecked"].treeRange, [65, 190, 1000]);
+  assert.deepEqual(profiles.high.treeRange, [65, 190, 1000]);
+  assert.equal(profiles.high.mirror, 3072);
+  assert.equal(profiles.high.shadows, 6144);
+  assert.equal(profiles.high.branches, 46);
+  assert.equal(profiles.high.campScatter, 49000);
+  assert.ok(profiles.high.ultra && !profiles.high.cinematic);
+  assert.ok(profiles["get wrecked"].cinematic);
+  assert.deepEqual(profiles["get wrecked"].treeRange, [82, 240, 1350]);
   assert.equal(profiles.normal.detail, 2);
   assert.equal(profiles.normal.shadows, 4096);
   assert.equal(profiles.normal.mirror, 2048);
@@ -1809,12 +1933,16 @@ test("graphics budgets preserve resolution targets and scale with the Pi referen
   assert.equal(profiles.normal.campScatter, 28000);
   assert.ok(!profiles.normal.ultra && profiles["get wrecked"].ultra);
   for (const key of ["shadows", "mirror", "branches"] as const) {
-    assert.ok(tiers[0][key] < tiers[1][key] && tiers[1][key] < tiers[2][key]);
+    assert.ok(
+      tiers[0][key] < tiers[1][key] &&
+        tiers[1][key] < tiers[2][key] &&
+        tiers[2][key] < tiers[3][key],
+    );
   }
 });
 
-test("graphics settings only accept the three supported preset names", () => {
-  for (const value of ["potato", "normal", "get wrecked"])
+test("graphics settings only accept the four supported preset names", () => {
+  for (const value of ["potato", "normal", "high", "get wrecked"])
     assert.ok(isPreset(value));
   for (const value of [undefined, null, "", "constructor", "__proto__", {}, 0])
     assert.equal(isPreset(value), false);

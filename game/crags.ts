@@ -131,7 +131,9 @@ export function cragGeometry([x, z, h]: Triple, detailed: boolean) {
   ) {
     const g = column(w, h, d, x + z);
     const coarse = column(w, h, d, x + z, true);
-    if (detailed) {
+    // Blend the normals at alpine ledges even on Potato so snow settles
+    // across the shelf instead of outlining individual triangles.
+    if (detailed || y > 128) {
       weatherGranite(g, x + z);
       weatherGranite(coarse, x + z);
     }
@@ -169,7 +171,7 @@ export function crags(
       const rock = mesh(g, textures.granite);
       rock.position.set(...position);
       near.add(rock);
-      fixed?.("trimesh", [g.attributes.position.array], position, true);
+      fixed?.("trimesh", [g.attributes.position.array], position, "rock");
     }
     const y = elevation(x, z);
     const lod = new T.LOD();
@@ -196,5 +198,5 @@ export function crags(
   );
   ladder.position.set(-9.3, 0, -11.86);
   scene.add(ladder);
-  fixed?.("cuboid", [0.47, 2.5, 0.1], [-9.3, 2.5, -11.86], true);
+  fixed?.("cuboid", [0.47, 2.5, 0.1], [-9.3, 2.5, -11.86], "metal");
 }

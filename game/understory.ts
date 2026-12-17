@@ -11,7 +11,7 @@ type MeadowJobs = (
   name: "meadow",
   x: number,
   z: number,
-  level: 0 | 1 | 2,
+  level: 0 | 1 | 2 | 3,
 ) => Promise<Float32Array[]>;
 
 // Clip a rough stone against several oblique fracture planes. Radial
@@ -334,13 +334,25 @@ const meadows = {
     end: 65,
     capacity: [34000, 166000, 520, 2000, 620, 2900],
   },
+  3: {
+    density: 2850,
+    near: 21,
+    fade: 48,
+    end: 80,
+    capacity: [51000, 330000, 780, 3000, 960, 4400],
+  },
 } as const;
+
+// Keep the largest fifth of the loose stones above the snow line.
+function buried(height: number, sizeRoll: number) {
+  return sizeRoll < 0.8 * T.MathUtils.smoothstep(height, 70, 155);
+}
 
 export function meadowCell(
   x: number,
   z: number,
   rand: () => number,
-  level: 1 | 2 = 2,
+  level: 1 | 2 | 3 = 2,
 ) {
   const points: [...Placement, number, boolean][] = [];
   // Extra clumps in the sheltered clearing. Skip the grass pass entirely
@@ -369,7 +381,11 @@ export function meadowCell(
     )
       continue;
     if (i < 3) {
-      points.push([a, b, 0.09 + rand() * 0.19, rand() * 6.28, h, true]);
+      // Draw both values even for buried stones so the seeded plants stay put.
+      const size = rand(),
+        angle = rand() * 6.28;
+      if (!buried(h, size))
+        points.push([a, b, 0.09 + size * 0.19, angle, h, true]);
       continue;
     }
     if (h >= 149) continue;
@@ -383,7 +399,7 @@ export function meadowCell(
       T.MathUtils.smoothstep(path, 1.58, 2.4);
     if (
       rand() >
-      (level === 2 ? 0.54 + 0.46 * tuft : 0.38 + 0.62 * tuft) * growth
+      (level >= 2 ? 0.54 + 0.46 * tuft : 0.38 + 0.62 * tuft) * growth
     )
       continue;
     points.push([
@@ -402,7 +418,7 @@ export function meadow(
   scene: T.Scene,
   granite: T.Material,
   jobs: MeadowJobs,
-  level: 1 | 2,
+  level: 1 | 2 | 3,
   refresh?: () => void,
 ) {
   const { capacity, fade, end } = meadows[level];
@@ -410,7 +426,7 @@ export function meadow(
     vertexColors: true,
     side: T.DoubleSide,
   });
-  if (level === 2) grass.defines = { ALPINE_GRASS: 1 };
+  if (level >= 2) grass.defines = { ALPINE_GRASS: 1 };
   const breeze = { value: 0 };
   grass.onBeforeCompile = (shader) => {
     shader.uniforms.breeze = breeze;
@@ -419,7 +435,7 @@ export function meadow(
       "#include <normal_fragment_begin>",
       "#include <normal_fragment_begin>\nnormal *= faceDirection;",
     );
-    if (level === 2)
+    if (level >= 2)
       shader.fragmentShader = shader.fragmentShader.replace(
         "#include <opaque_fragment>",
         `
@@ -474,16 +490,16 @@ export function meadow(
     scene.add(m);
     return m;
   }
-  const near = group(meadowTuft(true, level === 2), grass, capacity[0]);
-  const far = group(meadowTuft(false, level === 2), grass, capacity[1]);
+  const near = group(meadowTuft(true, level >= 2), grass, capacity[0]);
+  const far = group(meadowTuft(false, level >= 2), grass, capacity[1]);
   const stones = group(boulder(3, level + 1), granite, capacity[2]);
   near.userData.patchSize = far.userData.patchSize = 10;
   const batches = [near, far, stones];
-  if (level === 2) {
+  if (level !== 1) {
     for (const [define, geometry, count] of [
-      ["LUPINE", lupine(), meadows[2].capacity[3]],
-      ["FERN", fern(), meadows[2].capacity[4]],
-      ["OAT", oatGrass(), meadows[2].capacity[5]],
+      ["LUPINE", lupine(), meadows[level].capacity[3]],
+      ["FERN", fern(), meadows[level].capacity[4]],
+      ["OAT", oatGrass(), meadows[level].capacity[5]],
     ] as const) {
       const flowers = grass.clone();
       flowers.defines = { [define]: 1 };
@@ -502,7 +518,7 @@ export function meadow(
 
 function streamCover(
   batches: T.InstancedMesh[],
-  level: 0 | 1 | 2,
+  level: 0 | 1 | 2 | 3,
   jobs: MeadowJobs,
   refresh?: () => void,
 ) {
@@ -577,11 +593,14 @@ function sparsePatches(count: number) {
         (!stone && Math.sin(a * 0.84) + Math.cos(b * 0.75) < -0.54)
       )
         continue;
+      const size = rand(),
+        angle = rand() * 6.28;
+      if (stone && buried(h, size)) continue;
       points.push([
         a,
         b,
-        stone ? 0.12 + rand() * 0.23 : 0.38 + rand() * 0.82,
-        rand() * 6.28,
+        stone ? 0.12 + size * 0.23 : 0.38 + size * 0.82,
+        angle,
         h,
         stone,
       ]);
@@ -594,8 +613,9 @@ const patches = [
   sparsePatches(sparseDensity),
   streamedCells([], 10, (x, z, rand) => meadowCell(x, z, rand, 1), 60),
   streamedCells([], 10, meadowCell, 60),
+  streamedCells([], 10, (x, z, rand) => meadowCell(x, z, rand, 3), 90),
 ];
-export function meadowMatrices(x: number, z: number, level: 0 | 1 | 2) {
+export function meadowMatrices(x: number, z: number, level: 0 | 1 | 2 | 3) {
   const cover = level === 0 ? null : meadows[level];
   const capacity = cover?.capacity ?? [sparseDensity * 36, 36];
   const batches = capacity.map((n) => new Float32Array(n * 16));
@@ -612,12 +632,14 @@ export function meadowMatrices(x: number, z: number, level: 0 | 1 | 2) {
     const i = stone ? (cover ? 2 : 1) : cover && d >= cover.near ** 2 ? 1 : 0;
     if (counts[i] === batches[i].length) continue;
     pose.position.set(a, h, b);
+    if (stone)
+      pose.position.y -= size * 0.14 * T.MathUtils.smoothstep(h, 128, 165);
     pose.rotation.y = angle;
     pose.scale.setScalar(size);
     pose.updateMatrix();
     pose.matrix.toArray(batches[i], counts[i]);
     counts[i] += 16;
-    if (level !== 2 || stone || d >= 30 ** 2 || h >= 120) continue;
+    if (level < 2 || stone || d >= 30 ** 2 || h >= 120) continue;
     // Use the seeded angle to pick a plant without disturbing the grass seed.
     const moisture =
       Math.sin(a * 0.84 + b * 0.44) + Math.cos(b * 0.92 - a * 0.31);

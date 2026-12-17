@@ -1,4 +1,4 @@
-import type { PlaySound } from "./climbing.ts";
+import type { PlaySound } from "./footsteps.ts";
 import type { InitialWorld } from "./world.ts";
 import R from "@dimforge/rapier3d-compat";
 import {

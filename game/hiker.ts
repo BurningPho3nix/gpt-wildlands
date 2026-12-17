@@ -190,10 +190,10 @@ export function rig(
     const speed = Math.hypot(velocity.x, velocity.z);
     const sprint = blend(speed, 4.2, 6.8);
     const moving = grounded && !climb.active ? blend(speed, 0.05, 1.3) : 0;
-    const step = Math.max(0, (stride - previous) / 3.25);
+    const step = Math.max(0, (stride - previous) / (2 * Math.PI));
     previous = stride;
     const reverse = velocity.x * Math.sin(yaw) + velocity.z * Math.cos(yaw) > 0;
-    phase = (phase + 1 + (reverse ? -step : step) / (2.04 + sprint * 1.14)) % 1;
+    phase = (phase + 1 + (reverse ? -step : step)) % 1;
     for (const [b, pos, q] of rest) {
       b.position.copy(pos);
       b.quaternion.copy(q);

@@ -1,5 +1,6 @@
 import type { CollisionShape, Placement, XZ } from "./world.ts";
 import R from "@dimforge/rapier3d-compat";
+import { footings } from "./footsteps.ts";
 import { climbable } from "./climbing.ts";
 import {
   elevation,
@@ -12,7 +13,7 @@ import { streamedCells } from "./spatial.ts";
 import { treeCell } from "./habitats.ts";
 
 export function installShapes(world: R.World, shapes: CollisionShape[]) {
-  for (const [type, args, position, rock] of shapes) {
+  for (const [type, args, position, surface] of shapes) {
     let descriptor;
     if (type === "trimesh") {
       const [vertices, index] = args;
@@ -28,7 +29,9 @@ export function installShapes(world: R.World, shapes: CollisionShape[]) {
     const collider = world.createCollider(
       descriptor.setTranslation(...position),
     );
-    if (rock) climbable(collider);
+    if (surface) climbable(collider);
+    if (surface === "metal") footings.set(collider, "metal");
+    if (surface === "rock" || type === "ball") footings.set(collider, "rock");
   }
 }
 

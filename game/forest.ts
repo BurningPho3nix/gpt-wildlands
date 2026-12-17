@@ -1,4 +1,4 @@
-import type { alpineLight } from "./alpine.ts";
+import { alpineHaze, type alpineLight } from "./alpine.ts";
 import type { Placement } from "./world.ts";
 import type { streamedCells } from "./spatial.ts";
 import type { Quality } from "./quality.ts";
@@ -232,6 +232,15 @@ export function forest(
       const shade = mat.onBeforeCompile.bind(mat);
       mat.onBeforeCompile = (shader, renderer) => {
         shade(shader, renderer);
+        if (quality.cinematic) {
+          alpineHaze(shader, light);
+          shader.vertexShader =
+            "varying vec3 landscape;\n" +
+            shader.vertexShader.replace(
+              "#include <project_vertex>",
+              "landscape=(modelMatrix*instanceMatrix*vec4(transformed,1.)).xyz;\n#include <project_vertex>",
+            );
+        }
         shader.uniforms.clock = light.uniforms.clock;
         shader.uniforms.ridges = light.uniforms.ridges;
         shader.vertexShader =
@@ -259,8 +268,9 @@ export function forest(
     shadow: boolean,
     tier: number,
   ) {
-    // A 1042 m outer radius can touch 22 × 22 cells of up to 36 trees.
-    const capacity = ultra && !shadow ? 18000 : 2048;
+    // Include the extra 42 m outside camp and both partial boundary cells.
+    const cells = Math.ceil((2 * (quality.treeRange[2] + 42)) / 100) + 1;
+    const capacity = ultra && !shadow ? 36 * cells ** 2 : 2048;
     const m = new T.InstancedMesh(geo, mat, capacity);
     m.castShadow = m.receiveShadow = shadow;
     m.frustumCulled = false;
@@ -315,7 +325,11 @@ export function forest(
   {
     const tex = needles.clone();
     const compact = quality.detail === 0;
-    tex.anisotropy = ultra ? 8 : [1, 2, 4][quality.detail];
+    tex.anisotropy = quality.cinematic
+      ? 16
+      : ultra
+        ? 8
+        : [1, 2, 4][quality.detail];
     const mat = compact
       ? compactMaterial({ map: tex, cutout: true })
       : new T.MeshLambertMaterial({
@@ -370,7 +384,11 @@ export function forest(
       trunks.bumpMap = trunkMap;
       trunks.bumpScale = 0.035;
     }
-    const mid = ultra ? 26 : [6, 9, 17][quality.detail];
+    const mid = quality.cinematic
+      ? 32
+      : ultra
+        ? 26
+        : [6, 9, 17][quality.detail];
     const tiers = [quality.branches, mid].map((levels, tier) => {
       if (detailed) return spruceCrown(levels, random, !tier, ultra);
       const branches = [];
